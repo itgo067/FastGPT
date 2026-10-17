@@ -1,0 +1,10 @@
+package_override:
+  package: cloud.lazycat.app.fastgpt.dev
+manifest: ./lzc-manifest.yml
+contentdir: ./content
+pkgout: ./
+icon: ./lzc-icon.png
+images:
+  fastgpt-app:
+    dockerfile: ./Dockerfile.lzc
+    context: ..

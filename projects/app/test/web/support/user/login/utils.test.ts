@@ -12,7 +12,8 @@ const labels = {
   password: 'Password',
   google: 'Google',
   github: 'GitHub',
-  microsoft: 'Microsoft'
+  microsoft: 'Microsoft',
+  lazycat: 'Lazycat'
 };
 
 type ClientFeConfigs = NonNullable<GetSystemInitDataResponse['feConfigs']>;
@@ -233,5 +234,41 @@ describe('getLoginMethodItems', () => {
 
     expect(methods.map(({ id }) => id)).toEqual(['oauth:sso', 'page:password', 'oauth:google']);
     expect(methods[0]).toMatchObject({ label: 'SSO' });
+  });
+
+  it('adds the Lazycat OIDC entry first when the Lazycat config is complete', () => {
+    const methods = getLoginMethodItems({
+      mode: 'alternatives',
+      pageType: LoginPageTypeEnum.passwordLogin,
+      labels,
+      feConfigs: {},
+      lazycat: {
+        enabled: true,
+        authUri: 'https://box.example/sys/oauth/auth',
+        clientId: 'cloud.lazycat.app.fastgpt',
+        callbackPath: '/api/support/user/account/lazycat/oidc/callback',
+        scope: 'openid email profile groups'
+      }
+    });
+
+    expect(methods.map(({ id }) => id)).toEqual(['oauth:lazycat']);
+    expect(methods[0]).toMatchObject({ type: 'lazycat', label: 'Lazycat' });
+  });
+
+  it('hides the Lazycat entry when its config is incomplete', () => {
+    const methods = getLoginMethodItems({
+      mode: 'selection',
+      labels,
+      feConfigs: {},
+      lazycat: {
+        enabled: false,
+        authUri: '',
+        clientId: '',
+        callbackPath: '/api/support/user/account/lazycat/oidc/callback',
+        scope: 'openid email profile groups'
+      }
+    });
+
+    expect(methods.map(({ id }) => id)).toEqual(['page:password']);
   });
 });

@@ -48,6 +48,66 @@ export const LoginSuccessResponseSchema = z.object({
 });
 export type LoginSuccessResponseType = z.infer<typeof LoginSuccessResponseSchema>;
 
+/* ============================================================================
+ * API: 获取懒猫 OIDC 登录配置
+ * Route: GET /api/support/user/account/lazycat/oidc/config
+ * Method: GET
+ * Description: 获取前端发起懒猫 OIDC 授权所需的公开配置，不返回 client secret
+ * Tags: ['User', 'Login', 'Read']
+ * ============================================================================ */
+
+export const LazycatOidcConfigResponseSchema = z.object({
+  enabled: z.boolean().meta({
+    example: true,
+    description: '懒猫 OIDC 配置是否完整，只有 true 时前端才展示登录入口'
+  }),
+  authUri: z.string().meta({
+    example: 'https://box.example/sys/oauth/auth',
+    description: '懒猫 OIDC 授权端点'
+  }),
+  clientId: z.string().meta({
+    example: 'cloud.lazycat.app.fastgpt',
+    description: '懒猫平台自动生成的 OIDC client ID'
+  }),
+  callbackPath: z.string().meta({
+    example: '/api/support/user/account/lazycat/oidc/callback',
+    description: 'FastGPT 接收 OIDC 回调的外部路径，必须与 lzc-manifest.yml 保持一致'
+  }),
+  scope: z.string().meta({
+    example: 'openid email profile groups',
+    description: '发起懒猫 OIDC 授权时请求的 scope'
+  })
+});
+export type LazycatOidcConfigResponseType = z.infer<typeof LazycatOidcConfigResponseSchema>;
+
+/* ============================================================================
+ * API: 懒猫 OIDC 登录回调
+ * Route: GET /api/support/user/account/lazycat/oidc/callback
+ * Method: GET
+ * Description: 处理懒猫 OIDC 授权码回调，创建 FastGPT session 并跳转到控制台
+ * Tags: ['User', 'Login', 'Write']
+ * ============================================================================ */
+
+export const LazycatOidcCallbackQuerySchema = z.object({
+  code: z.string().optional().meta({
+    example: 'authorization-code',
+    description: '懒猫 OIDC 授权码'
+  }),
+  error: z.string().optional().meta({
+    example: 'access_denied',
+    description: '懒猫 OIDC 授权失败错误码'
+  }),
+  error_description: z.string().optional().meta({
+    example: 'User denied access',
+    description: '懒猫 OIDC 授权失败描述'
+  }),
+  state: z.string().optional().meta({
+    example: 'zh-CN',
+    description: '前端透传状态，目前用于保留登录页语言'
+  })
+});
+export type LazycatOidcCallbackQueryType = z.infer<typeof LazycatOidcCallbackQuerySchema>;
+
 export const LoginVerificationRequiredResponseSchema = z
   .object({
     status: z.literal('verificationRequired').meta({ description: '密码正确，需要二次验证' }),

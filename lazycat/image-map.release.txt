@@ -1,0 +1,1 @@
+local fastgpt-app crpi-sboagovpd8ni9xzn.cn-hangzhou.personal.cr.aliyuncs.com/mint13/fastgpt-fastgpt-app:lazycat-oidc-4.17.3-amd64 -> registry.lazycat.cloud/u34886459/mint13/fastgpt-fastgpt-app:630c4b2627393f3a

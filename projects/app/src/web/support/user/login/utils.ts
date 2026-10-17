@@ -1,5 +1,6 @@
 import type { GetSystemInitDataResponse } from '@fastgpt/global/openapi/common/system/api';
 import type { OAuthAccountVerificationProvider } from '@fastgpt/global/support/user/account/verification/type';
+import type { LazycatOidcConfigResponseType } from '@fastgpt/global/openapi/support/user/account/login/api';
 import {
   isSsoPasswordPolicyEnabled,
   type SsoPasswordPolicyConfig
@@ -20,6 +21,14 @@ export type LoginMethodItem =
       provider: OAuthAccountVerificationProvider;
       label: string;
       icon?: string;
+    }
+  | {
+      id: string;
+      /** 懒猫微服 OIDC 登录：由 FastGPT 自己的回调路由完成换取 token，不复用 /login/provider 流程。 */
+      type: 'lazycat';
+      label: string;
+      icon: string;
+      config: LazycatOidcConfigResponseType;
     };
 
 type LoginMethodLabels = {
@@ -28,6 +37,7 @@ type LoginMethodLabels = {
   google: string;
   github: string;
   microsoft: string;
+  lazycat: string;
 };
 
 /**
@@ -82,14 +92,27 @@ export const getLoginMethodItems = ({
   mode,
   pageType,
   feConfigs,
-  labels
+  labels,
+  lazycat
 }: {
   mode: 'selection' | 'alternatives';
   pageType?: `${LoginPageTypeEnum}`;
   feConfigs: Pick<NonNullable<GetSystemInitDataResponse['feConfigs']>, 'sso' | 'oauth'>;
   labels: LoginMethodLabels;
+  /** 懒猫微服 OIDC 配置，仅在配置完整（enabled=true）时展示入口。 */
+  lazycat?: LazycatOidcConfigResponseType;
 }): LoginMethodItem[] => {
   const result: LoginMethodItem[] = [];
+
+  if (lazycat?.enabled) {
+    result.push({
+      id: 'oauth:lazycat',
+      type: 'lazycat',
+      label: labels.lazycat,
+      icon: 'support/user/userFill',
+      config: lazycat
+    });
+  }
 
   if (feConfigs.sso?.enabled) {
     result.push({
