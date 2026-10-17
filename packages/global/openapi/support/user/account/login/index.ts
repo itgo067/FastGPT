@@ -22,7 +22,9 @@ import {
   SsoGetAuthorizationURLBodySchema,
   SsoGetAuthorizationURLResponseSchema,
   WecomGetRedirectURLBodySchema,
-  WecomGetRedirectURLResponseSchema
+  WecomGetRedirectURLResponseSchema,
+  LazycatOidcConfigResponseSchema,
+  LazycatOidcCallbackQuerySchema
 } from './api';
 
 export const LoginPath: OpenAPIPath = {
@@ -211,6 +213,38 @@ export const LoginPath: OpenAPIPath = {
               schema: LoginSuccessResponseSchema
             }
           }
+        }
+      }
+    }
+  },
+  '/support/user/account/lazycat/oidc/config': {
+    get: {
+      summary: '获取懒猫 OIDC 登录配置',
+      description: '获取前端发起懒猫微服 OIDC 授权所需的公开配置，不返回 client secret',
+      tags: [DevApiTagsMap.userLogin],
+      responses: {
+        200: {
+          description: '成功获取配置',
+          content: {
+            'application/json': {
+              schema: LazycatOidcConfigResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/support/user/account/lazycat/oidc/callback': {
+    get: {
+      summary: '懒猫 OIDC 登录回调',
+      description: '处理懒猫微服 OIDC 授权码回调，创建登录 session 并重定向到控制台',
+      tags: [DevApiTagsMap.userLogin],
+      requestParams: {
+        query: LazycatOidcCallbackQuerySchema
+      },
+      responses: {
+        302: {
+          description: '登录成功或失败后重定向'
         }
       }
     }

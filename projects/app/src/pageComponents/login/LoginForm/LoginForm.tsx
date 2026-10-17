@@ -304,6 +304,24 @@ const LoginForm = ({ setPageType, loginSuccess }: Props) => {
   })();
 
   useMount(() => {
+    // 懒猫 OIDC 回调失败时后端会带 lazycat_oidc_error 跳回登录页，这里提示并清理 query
+    const lazycatError = query.get('lazycat_oidc_error');
+    if (lazycatError) {
+      toast({
+        status: 'error',
+        title: t('login:lazycat_oidc_error'),
+        description: lazycatError
+      });
+      router.replace(
+        {
+          pathname: router.pathname,
+          query: { ...router.query, lazycat_oidc_error: undefined }
+        },
+        undefined,
+        { shallow: true }
+      );
+    }
+
     const username = query.get('u');
     const password = query.get('p');
     if (username && password) {

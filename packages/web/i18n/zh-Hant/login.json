@@ -5,6 +5,8 @@
   "code_login_auto_register_tip": "未註冊的帳號驗證通過後將自動建立",
   "cookies_tip": "本網站使用 cookies 提供更好的服務體驗。繼續使用即表示您同意我們的 Cookie 政策。",
   "forget_password": "忘記密碼？",
+  "lazycat_login": "使用懶貓微服帳戶登入",
+  "lazycat_oidc_error": "懶貓登入失敗",
   "login_redirect_failed": "登入已完成，但頁面跳轉失敗，請重新整理頁面",
   "login_success": "登入成功",
   "no_remind": "不再提醒",

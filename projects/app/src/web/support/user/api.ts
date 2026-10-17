@@ -17,7 +17,8 @@ import type {
   LoginByPasswordResponseType,
   LoginVerificationCaptchaResponseType,
   LoginVerificationSendCodeResponseType,
-  WxLoginResultResponseType
+  WxLoginResultResponseType,
+  LazycatOidcConfigResponseType
 } from '@fastgpt/global/openapi/support/user/account/login/api';
 import type {
   SendAuthCodeBodyType,
@@ -78,6 +79,13 @@ export const postLogin = ({ password, ...props }: LoginByPasswordBodyType) =>
   });
 export const postLoginByCode = (params: LoginByCodeRequestBodyType) =>
   POST<LoginSuccessResponseType>({ url: '/proApi/support/user/account/login/code', data: params });
+/** 读取懒猫微服 OIDC 公开配置，用于登录页决定是否展示「懒猫微服账户登录」入口。 */
+export const getLazycatOidcConfig = () =>
+  GET<LazycatOidcConfigResponseType>(
+    '/support/user/account/lazycat/oidc/config',
+    {},
+    { maxQuantity: 1 }
+  );
 export const getLoginVerificationCaptcha = (challenge: string) =>
   POST<LoginVerificationCaptchaResponseType>({
     url: '/support/user/account/login/verification/captcha',

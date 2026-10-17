@@ -1,0 +1,6 @@
+params:
+  - id: root_password
+    type: secret
+    name: root 密码
+    description: FastGPT root 用户的登录密码。每次重启会按该值同步 root 密码。
+    default_value: "$random(len=16)"

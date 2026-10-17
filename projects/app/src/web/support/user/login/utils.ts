@@ -2,6 +2,7 @@ import type { GetSystemInitDataResponse } from '@fastgpt/global/openapi/common/s
 import { oauthAccountVerificationProviders } from '@fastgpt/global/support/user/account/verification/constants';
 import type { OAuthAccountVerificationProvider } from '@fastgpt/global/support/user/account/verification/type';
 import { OAuthEnum } from '@fastgpt/global/support/user/constant';
+import type { LazycatOidcConfigResponseType } from '@fastgpt/global/openapi/support/user/account/login/api';
 import {
   isSsoPasswordPolicyEnabled,
   type SsoPasswordPolicyConfig
@@ -52,6 +53,14 @@ export type LoginMethodItem =
       provider: OAuthAccountVerificationProvider;
       label: string;
       icon?: string;
+    }
+  | {
+      id: string;
+      /** 懒猫微服 OIDC 登录：由 FastGPT 自己的回调路由完成换取 token，不复用 /login/provider 流程。 */
+      type: 'lazycat';
+      label: string;
+      icon: string;
+      config: LazycatOidcConfigResponseType;
     };
 
 type LoginMethodLabels = {
@@ -61,6 +70,7 @@ type LoginMethodLabels = {
   google: string;
   github: string;
   microsoft: string;
+  lazycat: string;
 };
 
 /** 将可恢复的站内登录页类型映射为持久化登录方式标识。 */
@@ -191,7 +201,8 @@ export const getLoginMethodItems = ({
   mode,
   pageType,
   feConfigs,
-  labels
+  labels,
+  lazycat
 }: {
   mode: 'selection' | 'alternatives';
   pageType?: `${LoginPageTypeEnum}`;
@@ -200,6 +211,8 @@ export const getLoginMethodItems = ({
     'sso' | 'oauth' | 'login_method' | 'teamMode' | 'isPlus'
   >;
   labels: LoginMethodLabels;
+  /** 懒猫微服 OIDC 配置，仅在配置完整（enabled=true）时展示入口。 */
+  lazycat?: LazycatOidcConfigResponseType;
 }): LoginMethodItem[] => {
   const result: LoginMethodItem[] = [];
   const codeLoginEnabled = getLoginMethods(feConfigs).length > 0;
@@ -224,6 +237,16 @@ export const getLoginMethodItems = ({
         icon: 'support/account/codeLogin'
       });
     }
+  }
+
+  if (lazycat?.enabled) {
+    result.push({
+      id: 'oauth:lazycat',
+      type: 'lazycat',
+      label: labels.lazycat,
+      icon: 'support/user/userFill',
+      config: lazycat
+    });
   }
 
   if (feConfigs.sso?.enabled) {
