@@ -55,8 +55,6 @@ sync_and_replace "registry.cn-hangzhou.aliyuncs.com/fastgpt/minio:RELEASE.2025-0
 sync_and_replace "registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-code-sandbox:v4.17.0"
 sync_and_replace "registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-plugin:v1.1.4"
 sync_and_replace "registry.cn-hangzhou.aliyuncs.com/labring/aiproxy:v0.7.5"
-# 上游自 4.16 起不再编排 MCP Server，v4.14.23 仍是最新可用镜像
-sync_and_replace "registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-mcp_server:v4.14.23"
 # 主应用使用本地构建镜像（见 sync-release-images.sh），不在此处同步官方 fastgpt 镜像。
 
 log "updated ${MANIFEST_FILE}"

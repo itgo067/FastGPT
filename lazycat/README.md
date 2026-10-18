@@ -60,8 +60,9 @@ cd lazycat
 | fastgpt-code-sandbox | `fastgpt-code-sandbox:v4.17.0` | 官方 args.json 写的是 v4.17.2，但该 tag 未发布；v4.17.0 与 v4.17.2 源码一致 |
 | fastgpt-plugin | `fastgpt-plugin:v1.1.4` | |
 | fastgpt-aiproxy | `aiproxy:v0.7.5` | 4.17.3 升级说明要求 |
-| fastgpt-mcp-server | `fastgpt-mcp_server:v4.14.23` | 上游自 4.16 起不再编排该服务，此 tag 仍是最新可用镜像 |
 | fastgpt-app | 本地构建 | `lazycat-oidc-<版本>-amd64` |
+
+> MCP Server 容器已移除。上游自 4.16 起不再编排该服务，MCP 改由主应用内建的 `/api/mcp/app/<key>/mcp`（Streamable HTTP）提供，不再需要单独的 SSE 代理服务。
 
 ## 生成 LPK
 
