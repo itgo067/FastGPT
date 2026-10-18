@@ -62,7 +62,15 @@ cd lazycat
 | fastgpt-aiproxy | `aiproxy:v0.7.5` | 4.17.3 升级说明要求 |
 | fastgpt-app | 本地构建 | `lazycat-oidc-<版本>-amd64` |
 
-> MCP Server 容器已移除。上游自 4.16 起不再编排该服务，MCP 改由主应用内建的 `/api/mcp/app/<key>/mcp`（Streamable HTTP）提供，不再需要单独的 SSE 代理服务。
+> MCP Server 容器已移除。上游从 **v4.17.0** 起不再在部署模板中编排该服务（见下方说明），MCP 改由主应用内建的 `/api/mcp/app/<key>/mcp`（Streamable HTTP）提供，不再需要单独的 SSE 代理服务。
+
+### 关于 MCP Server 的移除时点
+
+- 移除提交：`92335ba31` `docs: finalize V4.16 deployment and release notes (#7627)`，它从 `deploy/version/main/{args.json,docker-compose.template.yml}` 里删掉了 `fastgpt-mcp_server` 镜像条目与 `fastgpt-mcp-server` 服务（同时删了 `SSE_MCP_SERVER_PROXY_ENDPOINT` 那行注释项）。
+- 该提交**首次出现在 tag v4.17.0**，v4.16.2 及以前都不包含（`v4.16.1`/`v4.16.2` 的 compose 模板里仍有 4 处 `fastgpt-mcp-server`）。所以准确说法是「**从 4.17.0 起默认不再编排**」。
+- **没有任何升级说明/changelog 提到这件事**。`document/content/self-host/upgrading/4-17/4170.mdx` 只讲了 `OPENAI_BASE_URL`/`CHAT_API_KEY` 移除与 AIPROXY 必填，没提 MCP。唯一相关痕迹是 `4-16/4162.mdx` 的镜像列表里从来没有 mcp_server 条目（历史遗留），以及 `self-host/deploy/docker.mdx` 把 3003 端口的描述改成「FastGPT SSE MCP server 服务，不需要的话可以不开通」。
+- 服务本身**没有被废弃**：`projects/mcp_server/` 仍在上游主干持续维护（最新提交 `cec8b279a`，2026-10-16），`SSE_MCP_SERVER_PROXY_ENDPOINT` 仍被 `projects/app/src/env.ts:8`、`projects/app/src/service/common/system/index.ts:145`、`projects/app/.env.template:47` 读取，`document/content/guide/build/publish/mcp_server.mdx` 也仍在教用户手动加这个容器。所以「不编排」只是「默认部署不再带它」，属于可选组件。
+- 镜像可用性：`fastgpt-mcp_server` 最新**正式**发布 tag 是 `v4.14.23`（ghcr 上还有 `v4.14.24`/`v4.14.25`/`v4.14.26-test`/`v4.15.0-beta1..4`，但阿里云 `registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-mcp_server` 这些都没同步，实测 MISSING）。
 
 ## 生成 LPK
 
