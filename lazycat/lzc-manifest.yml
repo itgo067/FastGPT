@@ -1,7 +1,7 @@
 usage: |
   首次访问后使用用户名 root 和安装时生成的 root 密码登录；也可以使用懒猫微服账号直接登录（首次登录会自动创建账号，懒猫管理员账号会映射为 FastGPT root）。
 
-  应用会启动 FastGPT 主服务、MongoDB、Redis、pgvector、MinIO、Code Sandbox、MCP Server、插件服务和 AI Proxy。数据库、向量库、对象存储、Redis 和 AI Proxy 数据都会保存在应用持久化目录中，重启或升级后仍会保留。
+  应用会启动 FastGPT 主服务、MongoDB、Redis、pgvector、MinIO、Code Sandbox、插件服务和 AI Proxy。数据库、向量库、对象存储、Redis 和 AI Proxy 数据都会保存在应用持久化目录中，重启或升级后仍会保留。
 
   本版本为 FastGPT 4.17.x。从 4.17 起，系统升级任务会在服务启动后自动执行（MongoDB lease 抢占 + 心跳），可在「管理员 > 版本升级」页面查看进度与重试失败任务。
 
@@ -18,10 +18,6 @@ application:
     - location: /
       domain_prefix: minio
       backend: http://fastgpt-minio:9000
-      disable_trim_location: true
-    - location: /
-      domain_prefix: mcp
-      backend: http://fastgpt-mcp-server:3000
       disable_trim_location: true
     - location: /
       backend: http://fastgpt-app:3000
@@ -125,8 +121,8 @@ services:
     image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-code-sandbox:bd52efba18e8e409
     environment:
       TZ: Asia/Shanghai
-      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
-      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
+      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
+      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
       LOG_ENABLE_CONSOLE: "true"
       LOG_CONSOLE_LEVEL: debug
       LOG_ENABLE_OTEL: "false"
@@ -166,8 +162,8 @@ services:
       - fastgpt-redis
     environment:
       TZ: Asia/Shanghai
-      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
-      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
+      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
+      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
       MONGODB_URI: 'mongodb://myusername:{{ stable_secret "mongo_root_password" | substr 0 24 }}@fastgpt-mongo:27017/fastgpt-plugin?authSource=admin'
       DB_MAX_LINK: "100"
       SYNC_INDEX: "true"
@@ -254,14 +250,6 @@ services:
       timeout: 5s
       retries: 20
 
-  fastgpt-mcp-server:
-    image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-mcp_server:d2879b55d9b9eee3
-    environment:
-      TZ: Asia/Shanghai
-      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
-      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
-      FASTGPT_ENDPOINT: http://fastgpt-app:3000
-
   fastgpt-app:
     image: registry.lazycat.cloud/u34886459/mint13/fastgpt-fastgpt-app:630c4b2627393f3a
     depends_on:
@@ -318,7 +306,6 @@ services:
       HOSTNAME: 0.0.0.0
       FE_DOMAIN: "https://{{ .S.AppDomain }}"
       FILE_DOMAIN: "https://{{ .S.AppDomain }}"
-      SSE_MCP_SERVER_PROXY_ENDPOINT: "https://mcp-{{ .S.AppDomain }}"
       LAZYCAT_AUTH_OIDC_CLIENT_ID: "${LAZYCAT_AUTH_OIDC_CLIENT_ID}"
       LAZYCAT_AUTH_OIDC_CLIENT_SECRET: "${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}"
       LAZYCAT_AUTH_OIDC_AUTH_URI: "${LAZYCAT_AUTH_OIDC_AUTH_URI}"
@@ -351,8 +338,8 @@ services:
       USE_IP_LIMIT: "false"
       CHECK_INTERNAL_IP: "false"
       TRUSTED_PROXY_ENABLE: "false"
-      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
-      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector,fastgpt-mcp-server
+      NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
+      no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
       PLUGIN_BASE_URL: http://fastgpt-plugin:3000
       PLUGIN_TOKEN: '{{ stable_secret "plugin_auth_token" }}'
       CODE_SANDBOX_URL: http://fastgpt-code-sandbox:3000
