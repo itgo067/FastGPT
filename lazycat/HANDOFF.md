@@ -37,9 +37,11 @@ docker version          # 29.8.1（rootless）
 
 ---
 
-## 2. 本次升级做了什么（5 个提交）
+## 2. 本次升级做了什么（6 个提交）
 
 ```
+ef4c596b8 Revert "fix(lazycat): restore usage block accidentally commented out in 4218220f1"
+d791cca00 docs(lazycat): add HANDOFF for 4.17.3 packaging
 02c4ed93b fix(lazycat): restore usage block accidentally commented out in 4218220f1
 86fa296d0 docs(lazycat): correct MCP server removal version and record evidence
 4218220f1 fix(lazycat): drop redundant S3 bucket bootstrap from setup_script
@@ -146,7 +148,6 @@ docker version          # 29.8.1（rootless）
 已知踩过的坑（都已修）：
 
 1. `setup_script` 的 `require('@fastgpt-sdk/storage')` → `MODULE_NOT_FOUND`（`4218220f1`）。
-2. `usage:` 被误注释导致 LPK 丢失使用须知（`02c4ed93b`）。
 
 待验证清单：
 
@@ -159,15 +160,19 @@ docker version          # 29.8.1（rootless）
 - [ ] 「管理员 > 版本升级」页面能打开、自动迁移任务能跑
 - [ ] 从 4.15.1 版本就地升级（不是全新安装）是否正常
 
-### 3.3 `usage` 字段位置
+### 3.3 `usage` 字段：已主动移除
 
-`usage` 目前写在 `lzc-manifest.yml` 顶部（LPK v1 位置）。
-`lazycat/guide.md:2184` 说 LPK v2 应把它移到 `package.yml`，但实测：
-- 写在 manifest → LPK 内 `manifest.yml` 保留（已验证）
+**当前 `lzc-manifest.yml` 和 `package.yml` 里都没有 `usage` 字段，这是有意的，不要加回来。**
+
+过程：`4218220f1` 用脚本删 `setup_script` 的 S3 代码时，把顶部 `usage: |` 整段一起注释掉了；随后 `02c4ed93b` 又误把它恢复。用户确认（m02206）：「usage 的变更，是我手动变更的，不该恢复。我不想要这个 usage 了」。于是 `ef4c596b8` revert 掉恢复，并把整段注释块彻底删除（不留注释残留）。
+
+结论：懒猫应用不展示使用须知文案，用户装完直接进入应用。
+
+顺带记下实测的字段位置规则（万一将来要加）：
+- 写在 `lzc-manifest.yml` → LPK 内 `manifest.yml` 保留
 - 写在 `package.yml` → LPK 内变成折叠的 `usage: >`，可读性差
 - 两处都写 → manifest 里的被吃掉
-
-当前保留在 manifest 里（能正常工作，lint 无警告）。若未来 `lzc-cli` 弃用 manifest 中的 `usage`，需迁移到 `package.yml`。
+- `lazycat/guide.md:2184` 说 LPK v2 应写在 `package.yml`
 
 ---
 
@@ -232,7 +237,7 @@ git diff <旧版本>..origin/main -- projects/app/Dockerfile
 
 - `lazycat/package.yml`：`version`
 - `lazycat/Dockerfile.lzc`：与 `projects/app/Dockerfile` 对齐（`diff -u` 应只剩 FROM 的镜像源差异）
-- `lazycat/lzc-manifest.yml`：新增/删除的环境变量、`usage` 文案里的版本号与升级须知
+- `lazycat/lzc-manifest.yml`：新增/删除的环境变量（**不要加 `usage` 字段，见 3.3**）
 - `lazycat/scripts/sync-official-images.sh`：依赖镜像 tag（先 `docker manifest inspect` 确认 tag 真的发布了，见 4.8）
 - `lazycat/scripts/sync-release-images.sh`：`VERSION` 默认值
 
@@ -278,7 +283,7 @@ export PATH="$HOME/.local/bin:$PATH"
 mkdir -p /tmp/lpkcheck && cd /tmp/lpkcheck && rm -rf ./*
 tar -xf /home/mint/works/FastGPT/lazycat/cloud.lazycat.app.fastgpt-<版本>.lpk
 grep '^version:' package.yml          # 版本号对不对
-head -3 manifest.yml                  # usage 在不在
+grep -c 'usage' manifest.yml              # 应为 0
 grep -c 'mcp-server' manifest.yml     # 应为 0（或按决定保留）
 diff manifest.yml /home/mint/works/FastGPT/lazycat/lzc-manifest.yml   # 应完全一致
 ```
@@ -324,7 +329,7 @@ lazycat/
 ├── HANDOFF.md                          本文档
 ├── README.md                           日常维护说明（目录结构、镜像同步、升级注意）
 ├── package.yml                         LPK v2 元数据（版本号在这里）
-├── lzc-manifest.yml                    运行时结构（服务、路由、环境变量、usage）
+├── lzc-manifest.yml                    运行时结构（服务、路由、环境变量）
 ├── lzc-build.yml                       release 打包配置
 ├── lzc-build.dev.yml                   dev 打包配置（package 加 .dev 后缀）
 ├── lzc-deploy-params.yml               部署参数（root_password）
