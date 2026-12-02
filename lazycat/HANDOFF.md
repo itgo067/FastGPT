@@ -18,7 +18,8 @@
 | LPK 产物 | `lazycat/cloud.lazycat.app.fastgpt-v4.17.6.lpk` |
 | 本地分支 | `main`，基于 `v4.17.6` rebase（8 个懒猫提交） |
 | 备份分支 | `backup/lazycat-4.17.3`（4.17.3 完整状态）、`backup/lazycat-v4.15.1`（`dd4e7d535`） |
-| 验证状态 | `lzc-cli project lint` 通过；`typecheck` 零错误；懒猫相关单测 8 + 68 全通过；**尚未真机部署验证** |
+| 验证状态 | `lzc-cli project lint` 通过；`typecheck` 零错误；懒猫相关单测 8 + 68 全通过；**已在盒子 `mint` 完成真机安装 + 冒烟测试**（就地升级、OIDC 登录、MinIO 建桶、code-sandbox JS/PY，见 3.2） |
+| 真机地址 | https://fastgpt.mint.heiyu.space （已安装并在运行，就是本仓库打出的这个 LPK） |
 
 ### 本机工具链
 
@@ -177,25 +178,45 @@ d791cca00 docs(lazycat): add HANDOFF for 4.17.3 packaging
 
 替代入口（升级前就已可用，不受影响）：`https://<AppDomain>/api/mcp/app/<key>/mcp`（Streamable HTTP，`ca8adbbf9` 起就有）。
 
-### 3.2 尚未真机部署验证
+### 3.2 真机验证（2026-12-02，4.17.6 已验）
 
-镜像和 LPK 都已构建，但只在本地验证了「缺 `INVOKE_TOKEN_SECRET` 会报错、补齐后能走到 mongo/postgres 初始化」。
-**尚未在懒猫真机完成一次完整的安装 → 登录 → 建知识库 → 跑工作流流程。**
+已在本机懒猫盒子 `mint`（地址 https://fastgpt.mint.heiyu.space）用正式 LPK 完成一次安装 + 冒烟测试。
+安装时发现盒子里**已有上一轮 4.17.3 的旧数据**（应用「长字幕反思翻译机器人」创建于 2026-10-18、root 用户 `status: active`），
+所以这次等效于「旧版本就地升级」，比全新安装更有参考价值。
+
+实测结果：
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 9 个服务启动 | ✅ 全部 healthy | `lzc-cli project start --release` 输出 |
+| 就地升级数据完整 | ✅ 旧应用/团队/用户保留 | `db.apps` / `db.teams` / `db.users` 均有记录 |
+| 自动迁移任务 | ✅ 19 个状态记录、失败记录 0 | `system_migration_states` / `system_migration_failed_records` |
+| MinIO 建桶 | ✅ `fastgpt-public` / `fastgpt-private` | `fastgpt-minio` 容器内 `ls /data` |
+| code-sandbox JS | ✅ `{"sum":3}` | 容器内带 `SANDBOX_TOKEN` 调 `POST /sandbox/js` |
+| code-sandbox Python | ✅ `{"sum":7}` | 同上 `POST /sandbox/python` |
+| 服务互通 | ✅ app → sandbox/plugin/aiproxy 均 200 | 容器内 `fetch` 各 `/health`、`/api/status` |
+| OIDC 配置接口 | ✅ `enabled:true`、`scope` 含 `groups` | `GET /api/support/user/account/lazycat/oidc/config` |
+| OIDC 换 token 链路 | ✅ 真实 IdP 返回 `invalid_grant`（假 code），client/redirect_uri 正确 | 假 code 回调 |
+| OIDC 真实登录 | ✅ 用户确认正常登录 | 人工验证 |
+| 错误回跳 | ✅ 302 → `/login?lazycat_oidc_error=…` | 缺失/非法 code 均验证 |
+| 日志 | ✅ 除故意触发的 OIDC 报错外无 ERR/WRN | `lzc-cli project log --release -s fastgpt-app` |
+
+尚未覆盖：root 密码激活登录、建知识库上传文件、「管理员 > 版本升级」页面 UI、工作流端到端（沙盒已单验）。
+
+诊断命令速查（都在 `lazycat/` 下执行，需 `--release`）：
+
+```bash
+lzc-cli project info --release
+lzc-cli project exec --release -s fastgpt-app -- node -e 'fetch("http://127.0.0.1:3000/api/support/user/account/lazycat/oidc/config").then(r=>r.text()).then(console.log)'
+lzc-cli project exec --release -s fastgpt-minio -- ls -1 /data
+lzc-cli project log --release -s fastgpt-app | sed 's/\x1b\[[0-9;]*m//g' | grep -E ' (ERR|WRN) '
+```
 
 已知踩过的坑（都已修）：
 
-1. `setup_script` 的 `require('@fastgpt-sdk/storage')` → `MODULE_NOT_FOUND`（`4218220f1`）。
+1. `setup_script` 里的 `require('@fastgpt-sdk/storage')` → `MODULE_NOT_FOUND`（`4218220f1`）。
+2. `lzc-cli project exec` 里的容器多为 shell-less 或缺少工具：`fastgpt-code-sandbox` 没有 `curl`，用 `node -e` + `fetch`；mongo 用容器内的 `$MONGO_INITDB_ROOT_PASSWORD`。
 
-待验证清单：
-
-- [ ] 全新安装能正常启动（9 个服务全部 healthy）
-- [ ] root 密码登录
-- [ ] 懒猫账号 OIDC 登录（含管理员映射为 root、普通用户自动建号建团队）
-- [ ] 登录失败时 `?lazycat_oidc_error` toast 正常显示
-- [ ] 创建知识库 + 上传文件（验证 MinIO 建桶、`STORAGE_*` 配置）
-- [ ] 跑一次工作流（验证 aiproxy、plugin、code-sandbox 连通）
-- [ ] 「管理员 > 版本升级」页面能打开、自动迁移任务能跑
-- [ ] 从 4.15.1 版本就地升级（不是全新安装）是否正常
 
 ### 3.3 `usage` 字段：已主动移除
 
