@@ -92,9 +92,7 @@ async function handler(
 
     pushTrack.login({
       type: OAuthEnum.sso,
-      uid: String(user._id),
-      teamId: user.team.teamId,
-      tmbId: user.team.tmbId
+      uid: String(user._id)
     });
     addAuditLog({
       tmbId: user.team.tmbId,

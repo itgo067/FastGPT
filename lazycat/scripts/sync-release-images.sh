@@ -9,7 +9,7 @@ OUT_FILE="${OUT_FILE:-${LAZYCAT_DIR}/image-map.release.txt}"
 ACR_REGISTRY="${ACR_REGISTRY:-crpi-sboagovpd8ni9xzn.cn-hangzhou.personal.cr.aliyuncs.com}"
 ACR_NAMESPACE="${ACR_NAMESPACE:-mint13}"
 APP_NAME="${APP_NAME:-fastgpt}"
-VERSION="${VERSION:-lazycat-oidc-4.17.3}"
+VERSION="${VERSION:-lazycat-oidc-4.17.6}"
 ARCH="${ARCH:-amd64}"
 PLATFORM="linux/${ARCH}"
 

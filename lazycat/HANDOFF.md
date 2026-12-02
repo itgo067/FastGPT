@@ -1,9 +1,9 @@
-# HANDOFF — FastGPT 懒猫打包 4.17.3
+# HANDOFF — FastGPT 懒猫打包 4.17.6
 
-本文件用于交接：记录 4.15.1 → 4.17.3 升级做了什么、当前状态、未决问题、以及下次升级怎么走。
+本文件用于交接：记录 4.15.1 → 4.17.6 升级做了什么、当前状态、未决问题、以及下次升级怎么走。
 日常维护说明看 [README.md](./README.md)，本文档只记录**状态与决策**。
 
-最后更新：2026-10-18（对应 commit `02c4ed93b`，`git describe` = `v4.17.2-51-g02c4ed93b`）
+最后更新：2026-12-02（上游基线 tag `v4.17.6`）
 
 ---
 
@@ -11,15 +11,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 打包版本 | FastGPT **4.17.3**（`lazycat/package.yml`） |
-| 上游基线 commit | `ce153e1b8` `fix(auth): require explicit root identity for new sessions (#8007)` |
-| 上游最新正式 tag | `v4.17.2`（4.17.3 尚未发 tag，取 main） |
-| 主应用镜像 | `registry.lazycat.cloud/u34886459/mint13/fastgpt-fastgpt-app:630c4b2627393f3a` |
-| 主应用 ACR 源 | `crpi-sboagovpd8ni9xzn.cn-hangzhou.personal.cr.aliyuncs.com/mint13/fastgpt-fastgpt-app:lazycat-oidc-4.17.3-amd64` |
-| LPK 产物 | `lazycat/cloud.lazycat.app.fastgpt-v4.17.3.lpk`（35328 字节，POSIX tar） |
-| 本地分支 | `main`，领先 `origin/main` 5 个提交 |
-| 备份分支 | `backup/lazycat-v4.15.1`（`dd4e7d535`，4.15.1 完整状态） |
-| 验证状态 | `lzc-cli project lint` 通过；`typecheck` 零错误；懒猫相关单测 8 + 46 全通过；**尚未真机部署验证** |
+| 打包版本 | FastGPT **4.17.6**（`lazycat/package.yml`） |
+| 上游基线 | tag `v4.17.6`（`ac8eff65c`，2026-11-26） |
+| 上游最新正式 tag | `v4.17.6`（`origin/main` 已进入 4.18.0 阶段，未发版） |
+| 主应用 ACR 源 | `crpi-sboagovpd8ni9xzn.cn-hangzhou.personal.cr.aliyuncs.com/mint13/fastgpt-fastgpt-app:lazycat-oidc-4.17.6-amd64` |
+| LPK 产物 | `lazycat/cloud.lazycat.app.fastgpt-v4.17.6.lpk` |
+| 本地分支 | `main`，基于 `v4.17.6` rebase（8 个懒猫提交） |
+| 备份分支 | `backup/lazycat-4.17.3`（4.17.3 完整状态）、`backup/lazycat-v4.15.1`（`dd4e7d535`） |
+| 验证状态 | `lzc-cli project lint` 通过；`typecheck` 零错误；懒猫相关单测 8 + 68 全通过；**尚未真机部署验证** |
 
 ### 本机工具链
 
@@ -94,6 +93,44 @@ d791cca00 docs(lazycat): add HANDOFF for 4.17.3 packaging
 
 删掉了 `fastgpt-mcp-server` service、`domain_prefix: mcp` upstream、`SSE_MCP_SERVER_PROXY_ENDPOINT`、`NO_PROXY` 中的条目、`sync-official-images.sh` 的镜像行。
 **这个决定目前有争议，见第 3 节。**
+
+### 2.5 4.17.3 → 4.17.6 的增量（2026-12-02）
+
+上一轮把 8 个懒猫提交直接压在上游 `ce153e1b8` 之上，所以这次不能 `merge --ff-only`，改成了 **`git rebase v4.17.6`**：懒猫 8 个提交被重放到 tag `v4.17.6` 上，工作树结果与「在 v4.17.6 上重新打补丁」等价。差异范围 24 个提交（4.17.4/4.17.5/4.17.6 各一次版本 bump + 一批 fix，无新 feature）。
+
+**补丁重放：上游只动了 10 个被改文件里的 3 个，且 rebase 全部自动合并无冲突。**
+
+| 文件 | 上游这轮的改动 | 处理 |
+| --- | --- | --- |
+| `projects/app/src/web/support/user/login/utils.ts` | `resolveAutoLoginProvider` 重写：`canWecomTerminalAutoRedirect` → `wecomLoginAutoRedirect`，WeCom 优先判断 | 自动合并；懒猫分支（`type: 'lazycat'` / `getLoginMethodItems` 的 `lazycat?` 参数）不受影响 |
+| `projects/app/src/pageComponents/login/LoginForm/LoginForm.tsx` | 输入法回车保护（`isComposing` / `keyCode 229`） | 自动合并，与本文件里的 `?lazycat_oidc_error` toast 共存 |
+| `packages/web/i18n/zh-CN/login.json` | root 密码 placeholder 文案 | 自动合并 |
+| `lazycatOidc.ts` / openapi 契约 / `useLoginMethods.ts` / `web/support/user/api.ts` | 未变动 | 无需处理 |
+
+**唯一需要手改的一处**：`lazycat/oidc/callback.ts` 里的埋点。上游把 `pushTrack.login` 收窄为账号级事件（`PushTrackUserType`：只允许 `uid`，`teamId`/`tmbId` 声明为 `never`），旧的 `teamId`/`tmbId` 会 typecheck 报错，已移除。
+
+**依赖镜像**（`deploy/version/main/args.json` 对比，三个 tag 均已确认在阿里云仓库可拉）：
+
+| 镜像 | 4.17.3 | 4.17.6 |
+| --- | --- | --- |
+| fastgpt-code-sandbox | v4.17.0 | **v5.0.0**（`env.ts` 与旧版完全一致，仅镜像行为升级） |
+| fastgpt-plugin | v1.1.4 | **v1.2.0** |
+| aiproxy | v0.7.5 | **v0.7.7** |
+
+**环境变量 / 行为变化**：
+
+- `MARKETPLACE_URL` 默认值 `v2` → `v3`，manifest 里写死的旧地址已改为 `https://v3.marketplace.fastgpt.cn`。
+- **`DEFAULT_ROOT_PSW` 已从代码中删除**（4.17.3 起）：root 初始密码固定 `123456`、`status` 记为 `inactive`，首次密码登录走激活改密；重启不再覆盖密码。历史库中 root 无 `status` 的会被置为 `inactive`，同样需激活一次。**这个账号状态只影响密码登录**，懒猫 OIDC 登录只校验 `forbidden`，不受影响。
+  因此 manifest 删掉了 `DEFAULT_ROOT_PSW`，`lzc-deploy-params.yml` 清空为 `params: []`（原来那个 `root_password` 参数已经没有作用）。
+- 新增（默认值即可，manifest 里显式写出以保持一致）：`AUXILIARY_GENERATION_SHOW_RUN_DETAIL`、`AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR`、`AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR`。
+- `AGENT_SANDBOX_MAX` 不再回退读取 `AGENT_SANDBOX_MAX_EDIT_DEBUG`（manifest 本来就没设这个旧变量）。
+
+**Dockerfile.lzc**：重新对齐 `projects/app/Dockerfile`，差异**只剩 3 处 `FROM docker.m.daocloud.io/library/node:24.22.1-bookworm-slim`**。这轮上游新增的两行必须保留：
+
+- `RUN pnpm --filter @fastgpt/workflow-core build`（builder 阶段）。
+- runner 阶段复制并自检 `scripts/dist/reset-root-password.cjs`（root 密码重置 CLI，配套 4.17.3 起的激活机制）。
+
+上游把 Node 基础镜像钉到 `24.22.1`（CVE-2026-111497），本地开发机仍是 24.21.0，所以 `pnpm` 会打「Unsupported engine」WARN，不影响构建。
 
 ---
 
@@ -187,12 +224,20 @@ git add -A && git commit -m "backup: lazycat <旧版本> 完整状态"
 git diff > /tmp/lazycat-oidc-<旧版本>.patch  # 导出 OIDC 补丁（可选，备份分支已够）
 ```
 
-### 4.2 快进上游
+### 4.2 上游前推
+
+懒猫提交直接压在 `main` 上，**不能用 `merge --ff-only`**（会要求先冲平），用 rebase：
 
 ```bash
 git switch main
-git fetch origin
-git merge --ff-only origin/main
+git fetch origin --tags
+git rebase v<新 tag>        # 懒猫提交重放到新 tag 之上
+```
+
+若某轮上游大改了被碰的文件，rebase 期间逐个 resolve，完成后核对：
+
+```bash
+git diff --stat v<新 tag> HEAD   # 应只包含 lazycat/ 与 5 个新增文件 + OIDC 补丁改动的 10 个文件
 ```
 
 ### 4.3 恢复懒猫自有文件
@@ -332,10 +377,10 @@ lazycat/
 ├── lzc-manifest.yml                    运行时结构（服务、路由、环境变量）
 ├── lzc-build.yml                       release 打包配置
 ├── lzc-build.dev.yml                   dev 打包配置（package 加 .dev 后缀）
-├── lzc-deploy-params.yml               部署参数（root_password）
+├── lzc-deploy-params.yml               部署参数（当前为空，root_password 已失效）
 ├── Dockerfile.lzc                      主应用镜像（对齐上游 projects/app/Dockerfile）
 ├── image-map.release.txt               镜像同步结果（脚本生成）
-├── cloud.lazycat.app.fastgpt-v4.17.3.lpk
+├── cloud.lazycat.app.fastgpt-v4.17.6.lpk
 ├── content/mongo-replica-entrypoint.sh mongo 副本集初始化
 ├── guide.md                            懒猫微服移植通用指南（外部参考资料，勿改）
 └── scripts/
@@ -374,8 +419,10 @@ LAZYCAT_AUTH_OIDC_USERINFO_URI
 **redirect_uri 拼接**：必须用 `x-forwarded-host` / `host` + `x-forwarded-proto`（默认 https），
 **不能用容器内 request URL**，否则懒猫 OIDC 换 token 时会因回调地址不匹配被拒。
 
-**root 密码**：`DEFAULT_ROOT_PSW` = `{{ .U.root_password }}`（部署参数，`$random(len=16)`）。
-上游 `initSystemUser()` 在每次启动时都会把 root 密码重置为该值。
+**root 密码**：从 4.17.3 起 `DEFAULT_ROOT_PSW` 已从代码中删除，manifest **不再传这个变量**，`lzc-deploy-params.yml` 也已清空。
+新装 root 初始密码固定 `123456`，首次密码登录需要完成激活改密（`status: inactive` → 改密后转 `active`），重启不再覆盖密码。
+日常改密在「账号信息」页；忘密码时用内置 CLI（镜像内 `/app/scripts/reset-root-password.cjs`）。
+懒猫用户默认走 OIDC 登录，`inactive` 状态不影响 OIDC（登录只校验 `forbidden`）。
 
 **服务清单（9 个）**：
 
