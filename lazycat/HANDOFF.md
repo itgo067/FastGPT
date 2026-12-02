@@ -20,6 +20,7 @@
 | 备份分支 | `backup/lazycat-4.17.3`（4.17.3 完整状态）、`backup/lazycat-v4.15.1`（`dd4e7d535`） |
 | 验证状态 | `lzc-cli project lint` 通过；`typecheck` 零错误；懒猫相关单测 8 + 68 全通过；**已在盒子 `mint` 完成真机安装 + 冒烟测试**（就地升级、OIDC 登录、MinIO 建桶、code-sandbox JS/PY，见 3.2） |
 | 真机地址 | https://fastgpt.mint.heiyu.space （已安装并在运行，就是本仓库打出的这个 LPK） |
+| 商店状态 | 4.17.6 已提审（2026-12-02），等待审核结果 |
 
 ### 本机工具链
 
@@ -308,7 +309,6 @@ git diff <旧版本>..origin/main -- projects/app/Dockerfile
 - `lazycat/scripts/sync-release-images.sh`：`VERSION` 默认值
 
 ### 4.7 构建与打包
-
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 cd lazycat
@@ -329,7 +329,17 @@ lzc-cli project release -o cloud.lazycat.app.fastgpt-<版本>.lpk
 - `buildx build --push` 到 ACR 会因 attestation/provenance 清单报 `denied: unknown manifest class for application/vnd.oci.empty.v1+json`。
   脚本里已加 `--provenance=false --sbom=false`，别删。
 - `lzc-cli appstore copy-image` 偶发 `TLS handshake timeout`（拉 `aliregistry.oss-cn-hangzhou.aliyuncs.com`）。
-  **解法：先 `docker pull --platform linux/amd64 <image>` 把层拉到本地，再跑 copy-image**（命中本地层缓存后基本必成）。
+  **解法：先 `docker pull --platform linux/amd64 <image>` 把层拉到本地，再跑 copy-image**（命中本地层缓存后基本必成）。也可先看进程 CPU 时间：长时间停在几秒说明已挂住，别傻等（本次 code-sandbox 挂了 20 分钟才动手）。
+
+### 4.7.1 提审
+
+```bash
+lzc-cli appstore publish cloud.lazycat.app.fastgpt-<版本>.lpk \
+  --clangs zh:changelog/<版本>.zh.md --clangs en:changelog/<版本>.en.md
+```
+
+**踩过的坑**：版本语种只接受 `zh` / `en`，写成 `zh-CN` 会被服务端 400 拒绝（`language (zh-CN) is invalid`）。
+更新日志含多行时不要用 `-c "..."`，yargs 会把换行后的行当成新参数报「无法识别的选项」，改用 `--clangs` 传文件（历次日志存放在 `lazycat/changelog/`）。
 
 ### 4.8 验证
 
