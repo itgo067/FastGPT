@@ -1,6 +1,6 @@
 # FastGPT 懒猫微服打包说明
 
-当前打包版本：FastGPT **4.17.3**（上游 commit 基线 `ce153e1b8`，镜像 tag 取已发布的 `v4.17.2`）。
+当前打包版本：FastGPT **4.17.6**（上游 tag `v4.17.6`）。
 
 ## 目录结构
 
@@ -57,9 +57,9 @@ cd lazycat
 | fastgpt-mongo | `mongo:5.0.32` | |
 | fastgpt-redis | `redis:7.2-alpine` | |
 | fastgpt-minio | `minio:RELEASE.2025-09-07T16-13-09Z` | |
-| fastgpt-code-sandbox | `fastgpt-code-sandbox:v4.17.0` | 官方 args.json 写的是 v4.17.2，但该 tag 未发布；v4.17.0 与 v4.17.2 源码一致 |
-| fastgpt-plugin | `fastgpt-plugin:v1.1.4` | |
-| fastgpt-aiproxy | `aiproxy:v0.7.5` | 4.17.3 升级说明要求 |
+| fastgpt-code-sandbox | `fastgpt-code-sandbox:v5.0.0` | 4.17.6 `args.json` 指定；`env.ts` 与 4.17.x 一致 |
+| fastgpt-plugin | `fastgpt-plugin:v1.2.0` | |
+| fastgpt-aiproxy | `aiproxy:v0.7.7` | |
 | fastgpt-app | 本地构建 | `lazycat-oidc-<版本>-amd64` |
 
 > MCP Server 容器已移除。上游从 **v4.17.0** 起不再在部署模板中编排该服务（见下方说明），MCP 改由主应用内建的 `/api/mcp/app/<key>/mcp`（Streamable HTTP）提供，不再需要单独的 SSE 代理服务。
@@ -77,7 +77,7 @@ cd lazycat
 ```bash
 cd lazycat
 lzc-cli project lint
-lzc-cli project release -o cloud.lazycat.app.fastgpt-v4.17.3.lpk
+lzc-cli project release -o cloud.lazycat.app.fastgpt-v4.17.6.lpk
 ```
 
 ## 本地调试
@@ -99,4 +99,12 @@ lzc-cli project info
 - **已删除的沙盒变量**：`AGENT_SANDBOX_E2B_API_KEY`、`AGENT_SANDBOX_DISK_MB`、`AGENT_SANDBOX_OPENSANDBOX_IMAGE_REPO`、`AGENT_SANDBOX_OPENSANDBOX_IMAGE_TAG`；`AGENT_SANDBOX_MAX_EDIT_DEBUG` 改名为 `AGENT_SANDBOX_MAX`。
 - **CSRF**：4.17.0 起 `CSRF_ENABLED` 默认 true，只拦截带 `fastgpt_token` cookie 的 GET 请求，懒猫 OIDC 回调（登录前无 cookie）不受影响。
 - **V4.16.x 的一次性升级脚本在 4.17 中已全部移除**（`/api/admin/4160/*`、`4161/*`、`4162/*`、`dataClean/*` 等），改为「管理员 > 版本升级」页面驱动的自动迁移任务（MongoDB lease 抢占）。4.17.2 的 `20261008_migrate_chunk_training` 与 `20261009_migrate_dataset_rebuild_status` 是手动任务，需按列表自下而上顺序启动。
+
+## 升级注意事项（4.17.3 → 4.17.6）
+
+- **`DEFAULT_ROOT_PSW` 已从代码删除**：root 初始密码固定 `123456`，首次密码登录需激活改密，重启不再覆盖。manifest 已不再传该变量，`lzc-deploy-params.yml` 清空。懒猫 OIDC 登录不受影响。
+- **`MARKETPLACE_URL` 默认值改为 v3**：manifest 已跟随改成 `https://v3.marketplace.fastgpt.cn`。
+- **依赖镜像**：code-sandbox `v4.17.0` → `v5.0.0`、plugin `v1.1.4` → `v1.2.0`、aiproxy `v0.7.5` → `v0.7.7`。
+- **新增可选变量**（已写入 manifest）：`AUXILIARY_GENERATION_SHOW_RUN_DETAIL`、`AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR`、`AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR`。
+- **登录埋点收窄**：`pushTrack.login` 只接受账号级信息（`uid`），懒猫 OIDC 回调里的 `teamId`/`tmbId` 已移除，否则 typecheck 报错。
 

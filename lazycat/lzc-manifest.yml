@@ -105,7 +105,7 @@ services:
       retries: 5
 
   fastgpt-code-sandbox:
-    image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-code-sandbox:bd52efba18e8e409
+    image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-code-sandbox:48f9768e7ad46ed1
     environment:
       TZ: Asia/Shanghai
       NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-minio,fastgpt-mongo,fastgpt-redis,fastgpt-vector
@@ -142,7 +142,7 @@ services:
       retries: 5
 
   fastgpt-plugin:
-    image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-plugin:eb1407987b7e478b
+    image: registry.lazycat.cloud/u34886459/fastgpt/fastgpt-plugin:aebd168c50d24881
     depends_on:
       - fastgpt-mongo
       - fastgpt-minio
@@ -215,7 +215,7 @@ services:
       retries: 20
 
   fastgpt-aiproxy:
-    image: registry.lazycat.cloud/u34886459/labring/aiproxy:51a0e6c88e388fe6
+    image: registry.lazycat.cloud/u34886459/labring/aiproxy:141049ae6950413e
     depends_on:
       - fastgpt-aiproxy-pg
     environment:
@@ -238,7 +238,7 @@ services:
       retries: 20
 
   fastgpt-app:
-    image: registry.lazycat.cloud/u34886459/mint13/fastgpt-fastgpt-app:630c4b2627393f3a
+    image: registry.lazycat.cloud/u34886459/mint13/fastgpt-fastgpt-app:1d64f2ff1a1f1c11
     depends_on:
       - fastgpt-mongo
       - fastgpt-vector
@@ -268,7 +268,7 @@ services:
       SYSTEM_NAME: FastGPT
       SYSTEM_DESCRIPTION: ""
       SYSTEM_FAVICON: ""
-      MARKETPLACE_URL: https://v2.marketplace.fastgpt.cn
+      MARKETPLACE_URL: https://v3.marketplace.fastgpt.cn
       MONGODB_URI: 'mongodb://myusername:{{ stable_secret "mongo_root_password" | substr 0 24 }}@fastgpt-mongo:27017/fastgpt?authSource=admin'
       DB_MAX_LINK: "20"
       REDIS_URL: 'redis://default:{{ stable_secret "redis_password" | substr 0 24 }}@fastgpt-redis:6379'
@@ -283,7 +283,6 @@ services:
       STORAGE_S3_FORCE_PATH_STYLE: "true"
       STORAGE_S3_MAX_RETRIES: "3"
       ROOT_KEY: '{{ stable_secret "fastgpt_root_key" }}'
-      DEFAULT_ROOT_PSW: "{{ .U.root_password }}"
       SYNC_INDEX: "true"
       FILE_TOKEN_KEY: '{{ stable_secret "fastgpt_file_token_key" }}'
       AES256_SECRET_KEY: '{{ stable_secret "fastgpt_aes256_secret_key" | substr 0 32 }}'
@@ -320,6 +319,8 @@ services:
       AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX: fastgpt-session
       AGENT_SANDBOX_CPU_COUNT: "1"
       AGENT_SANDBOX_MEMORY_MIB: "2048"
+      AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR: "1"
+      AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR: "1"
       AGENT_SANDBOX_STORAGE_SIZE_GI: "1"
       AGENT_SANDBOX_MAX: "100"
       AGENT_SANDBOX_SUSPEND_MINUTES: "60"
@@ -330,6 +331,7 @@ services:
       AGENT_SANDBOX_NPM_REGISTRY: ""
       AGENT_SANDBOX_PYPI_INDEX_URL: ""
       AGENT_SANDBOX_FREE_TIP: "false"
+      AUXILIARY_GENERATION_SHOW_RUN_DETAIL: "false"
       OPENAPI_KEY_MAX_COUNT: "100"
       DATASET_PARSE_MAX_PROCESS: "10"
       VECTOR_MAX_PROCESS: "10"
