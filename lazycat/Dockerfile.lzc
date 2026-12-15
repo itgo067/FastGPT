@@ -1,5 +1,8 @@
+# 基础镜像默认走官方源（GitHub Actions runner 访问 daocloud 镜像站会卡住），需要时可用 --build-arg NODE_IMAGE=... 覆盖。
+ARG NODE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim
+
 # --------- install dependence -----------
-FROM docker.m.daocloud.io/library/node:24.22.1-bookworm-slim AS maindeps
+FROM ${NODE_IMAGE} AS maindeps
 WORKDIR /app
 
 ARG proxy
@@ -23,7 +26,7 @@ RUN if [ -z "$proxy" ]; then \
     fi
 
 # --------- builder -----------
-FROM docker.m.daocloud.io/library/node:24.22.1-bookworm-slim AS builder
+FROM ${NODE_IMAGE} AS builder
 WORKDIR /app
 
 ARG proxy
@@ -54,7 +57,7 @@ RUN rm -rf projects/app/.next/standalone/node_modules/.pnpm/typescript@*/ \
     projects/app/.next/standalone/node_modules/.pnpm/*-linux-x64-musl@/
 
 # --------- runner -----------
-FROM docker.m.daocloud.io/library/node:24.22.1-bookworm-slim AS runner
+FROM ${NODE_IMAGE} AS runner
 WORKDIR /app
 
 ARG proxy
