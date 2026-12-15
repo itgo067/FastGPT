@@ -1,0 +1,198 @@
+name: Auto update from upstream
+
+# 每周六检查上游（labring/FastGPT）：有新版本 tag 就自动合并、打新 tag 触发镜像构建。
+# FastGPT 完整构建很重，合并后的校验交给 Build container image workflow；
+# 合并冲突、构建失败或上游依赖镜像版本变化都会开 issue 等人处理。
+on:
+  schedule:
+    - cron: '0 1 * * 6'   # 周六 09:00 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只检查不推送'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+env:
+  UPSTREAM: https://github.com/labring/FastGPT.git
+  TARGET_BRANCH: lazycat
+  DRY_RUN: ${{ inputs.dry_run || 'false' }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      bumped: ${{ steps.push.outputs.bumped }}
+      deps_changed: ${{ steps.merge.outputs.deps_changed }}
+      deps_diff: ${{ steps.merge.outputs.deps_diff }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0
+
+      - name: Detect upstream update and merge
+        id: merge
+        run: |
+          set -uo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+
+          semver='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          upstream_latest=$(git ls-remote --tags --refs upstream | sed 's|.*refs/tags/||' | grep -E "$semver" | sort -V | tail -1 || true)
+          ours=$(git tag --sort=-v:refname | grep -E "$semver" | head -1 || true)
+          echo "local_latest=${ours:-none} upstream_latest=${upstream_latest:-none}"
+
+          if [ -z "$upstream_latest" ]; then
+            echo "action=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          # 上游有 release tag：只跟 tag；用独立 ref 拉取，避免与 fork 上的同名 tag 冲突
+          git fetch --quiet --no-tags upstream "refs/tags/$upstream_latest:refs/tags/_upstream_$upstream_latest"
+          if git merge-base --is-ancestor "refs/tags/_upstream_$upstream_latest" HEAD; then
+            echo "action=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          before=$(git rev-parse HEAD)
+          echo "merging refs/tags/_upstream_$upstream_latest"
+          if ! git merge --no-edit "refs/tags/_upstream_$upstream_latest" > /tmp/merge.log 2>&1; then
+            git merge --abort || true
+            echo "action=conflict" >> "$GITHUB_OUTPUT"
+            cp /tmp/merge.log /tmp/failure.log
+            exit 0
+          fi
+
+          # 上游依赖镜像（code-sandbox/plugin/aiproxy 等）版本变化需要人工同步 manifest
+          deps_changed=false
+          deps_diff=""
+          if ! git diff --quiet "$before" HEAD -- deploy/version/main/args.json; then
+            deps_changed=true
+            deps_diff=$(git diff "$before" HEAD -- deploy/version/main/args.json | head -120)
+          fi
+          {
+            echo "action=merged"
+            echo "upstream_ref=$upstream_latest"
+            echo "deps_changed=$deps_changed"
+            echo "deps_diff<<EOF"
+            echo "$deps_diff"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Decide version
+        id: decide
+        if: steps.merge.outputs.action == 'merged'
+        run: |
+          set -euo pipefail
+          semver='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          ours=$(git tag --sort=-v:refname | grep -E "$semver" | head -1 || echo "v0.0.0")
+          ours=${ours#v}
+          up="${{ steps.merge.outputs.upstream_ref }}"
+          up=${up#v}
+          bump=$(echo "$ours" | awk -F. '{$3=$3+1; print $1"."$2"."$3}')
+          if [ "$up" != "none" ] && [ -n "$up" ] && [ "$up" != "$ours" ] \
+             && [ "$(printf '%s\n%s\n' "$ours" "$up" | sort -V | tail -1)" = "$up" ]; then
+            next="$up"
+          else
+            next="$bump"
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "新版本: v$next（本地最新 v$ours）"
+
+      - name: Push branch and tag
+        if: steps.merge.outputs.action == 'merged'
+        id: push
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            echo "dry_run: 不推送（版本 v${{ steps.decide.outputs.version }}）"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git push origin "HEAD:$TARGET_BRANCH"
+          git tag -f "v${{ steps.decide.outputs.version }}" HEAD
+          git push -f origin "refs/tags/v${{ steps.decide.outputs.version }}"
+          echo "bumped=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report failure as an issue
+        if: steps.merge.outputs.action == 'conflict'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const log = (() => { try { return fs.readFileSync('/tmp/failure.log','utf8').slice(-4000); } catch { return ''; } })();
+            const title = '上游更新合并冲突，需要人工处理';
+            const body = [
+              '自动合并上游时出现冲突，已回滚到合并前状态。',
+              '',
+              '**下一步**：本地 `git fetch fork && git switch lazycat && git merge _upstream_<tag>`，解决后打 tag 并 push。',
+              '',
+              '```',
+              log,
+              '```',
+              '',
+              `- 检查时间：${new Date().toISOString()}`,
+            ].join('\n');
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            const hit = issues.find(i => i.title === title);
+            if (hit) {
+              await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: hit.number, body });
+            } else {
+              await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });
+            }
+
+      - name: Report dependency image changes as an issue
+        if: steps.merge.outputs.action == 'merged' && steps.merge.outputs.deps_changed == 'true'
+        uses: actions/github-script@v7
+        env:
+          DEPS_DIFF: ${{ steps.merge.outputs.deps_diff }}
+        with:
+          script: |
+            const title = '上游依赖镜像版本有变化，需要同步 fastgpt-lzcapp manifest';
+            const body = [
+              '本轮合并后上游 `deploy/version/main/args.json` 有变化，可能涉及 code-sandbox / plugin / aiproxy / mongo / redis / minio 等依赖镜像 tag。',
+              '',
+              '- 自动构建只更新主应用镜像；请核对 `fastgpt-lzcapp/lzc-manifest.yml` 中的依赖镜像是否需要同步（可用 `scripts/sync-official-images.sh`）。',
+              '- 同步前不要把打包仓的定时发布切到 `auto`。',
+              '',
+              '```diff',
+              process.env.DEPS_DIFF || '',
+              '```',
+              '',
+              `- 检查时间：${new Date().toISOString()}`,
+            ].join('\n');
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            const hit = issues.find(i => i.title === title);
+            if (hit) {
+              await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: hit.number, body });
+            } else {
+              await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });
+            }
+
+      - name: Close stale issues after a clean update
+        if: steps.merge.outputs.action == 'none' || steps.push.outputs.bumped == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            for (const issue of issues) {
+              if (issue.title.startsWith('上游更新合并') || issue.title.startsWith('镜像构建失败')) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number,
+                  body: '本轮已自动跟版成功，关闭。',
+                });
+                await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number, state: 'closed' });
+              }
+            }
