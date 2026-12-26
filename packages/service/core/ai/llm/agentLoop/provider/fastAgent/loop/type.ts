@@ -13,6 +13,7 @@ import type { SandboxToolCallValidator } from '../../../../../sandbox/applicatio
 import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
+import type { AgentLoopLeafConcurrencyRunner } from '../../../domain/runtime';
 import type { StopChildSchedulerTracker } from '../../../../../../../common/system/abort';
 import type {
   AgentLoopChildrenInteractiveParams,
@@ -54,6 +55,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   fileContext?: FileClassificationContext;
   lang?: localeType;
   maxRunAgentTimes?: number;
+  consumeStep?: () => boolean;
   completionPolicy?: AgentLoopCompletionPolicy;
   /** 真正压缩时读取业务恢复入口，结果随 checkpoint 固化。 */
   getCheckpointContext?: () => Promise<string>;
@@ -65,6 +67,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  runWithLeafConcurrency?: AgentLoopLeafConcurrencyRunner;
   systemTools?: AgentLoopSystemTools;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (e: {

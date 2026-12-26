@@ -24,8 +24,11 @@ import { getDispatchModerationContext } from '../../utils/runtime';
 import {
   createWorkflowToolSchedulerScope,
   getWorkflowContext,
-  getWorkflowFileContext
+  consumeWorkflowBudgetStep,
+  getWorkflowFileContext,
+  getWorkflowLeafConcurrencyLimiter
 } from '../../context';
+import { createWorkflowLeafConcurrencyRunner } from '../../context/concurrency';
 
 type ResponseType = {
   requestIds: string[];
@@ -166,8 +169,14 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     checkIsStopping,
     stopSignal,
     leafStopGraceMs: runtimeControl.leafStopGraceMs,
+    consumeStep: () => consumeWorkflowBudgetStep(workflowContext.runtimeControl),
     enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
     runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
+    runWithLeafConcurrency: createWorkflowLeafConcurrencyRunner({
+      limiter: getWorkflowLeafConcurrencyLimiter(runtimeControl),
+      stopSignal,
+      checkIsStopping
+    }),
     toolRuntime: {
       toolProvider,
       context: getDispatchModerationContext(workflowProps),

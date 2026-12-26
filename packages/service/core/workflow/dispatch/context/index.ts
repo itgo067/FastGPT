@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from '../schedule/messages';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { MCPClient } from '../../../app/mcp';
 import type { WorkflowFileContext, WorkflowFileInput } from './file';
@@ -14,6 +15,22 @@ import {
   type StopChildSchedulerTracker
 } from '../../../../common/system/abort';
 import { prepareDerivedWorkflowFileContext } from './file';
+import {
+  createWorkflowLeafConcurrencyLimiter,
+  DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  type WorkflowLeafConcurrencyLimiter
+} from './concurrency';
+
+/** 请求级共享执行预算（getChildContext 保持同一对象引用，跨并行/嵌套子流程实时扣减）。 */
+export type WorkflowExecutionBudget = {
+  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每次实际派发扣 1、跳过免费，AgentLoop 每轮扣 1。 */
+  remainingSteps: number;
+  /** 信号、派发与轮次独立限流，所有子队列共享。 */
+  remainingOperations?: number;
+  exhausted?: string;
+  /** 请求级共享叶子并发限制器，跨根图/并行/循环/子应用/Agent 约束同时执行的叶子任务总数。 */
+  leafConcurrency?: WorkflowLeafConcurrencyLimiter;
+};
 
 /**
  * 当前 workflow 层的运行控制状态，不属于节点业务入参。
@@ -22,11 +39,59 @@ import { prepareDerivedWorkflowFileContext } from './file';
 export type WorkflowRuntimeControl = {
   mode: 'test' | 'chat' | 'debug';
   maxRunTimes: number;
+  budget?: WorkflowExecutionBudget;
   /** runWorkflow 进入时递增，完成、失败或深度拒绝后恢复。 */
   workflowDispatchDeep: number;
   isToolCall: boolean;
   /** 可选覆盖叶子节点停止宽限期（毫秒），缺省统一为 1000ms，不按层级递减。 */
   leafStopGraceMs?: number;
+};
+
+/** 每次请求独立创建执行预算，子调度器沿用同一引用。 */
+export const createWorkflowRuntimeControl = ({
+  mode,
+  maxRunTimes,
+  maxLeafConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  leafStopGraceMs
+}: {
+  mode: WorkflowRuntimeControl['mode'];
+  maxRunTimes: number;
+  maxLeafConcurrency?: number;
+  leafStopGraceMs?: number;
+}): WorkflowRuntimeControl => ({
+  mode,
+  maxRunTimes,
+  workflowDispatchDeep: 0,
+  isToolCall: false,
+  budget: {
+    remainingSteps: maxRunTimes,
+    leafConcurrency: createWorkflowLeafConcurrencyLimiter(maxLeafConcurrency)
+  },
+  ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
+});
+
+/** 首次派发前初始化，子流程复制控制状态时共享同一份预算。 */
+export const getWorkflowBudget = (control: WorkflowRuntimeControl): WorkflowExecutionBudget =>
+  (control.budget ??= { remainingSteps: control.maxRunTimes });
+
+/** 兼容 4.18 手工构造的运行上下文，首次获取时挂回共享预算。 */
+export const getWorkflowLeafConcurrencyLimiter = (
+  control: WorkflowRuntimeControl
+): WorkflowLeafConcurrencyLimiter => {
+  const budget = getWorkflowBudget(control);
+  return (budget.leafConcurrency ??= createWorkflowLeafConcurrencyLimiter());
+};
+
+/** 从请求级共享预算原子比较并扣减执行步数；余额不足本次成本时保留原余额并返回 false。 */
+export const consumeWorkflowBudgetStep = (control: WorkflowRuntimeControl, cost = 1): boolean => {
+  const budget = getWorkflowBudget(control);
+  if (budget.remainingSteps < cost) {
+    // 队列、Agent 与工具共用一次请求的终止原因。正好用完仍可正常完成。
+    budget.exhausted ??= workflowScheduleMessages.stepLimit;
+    return false;
+  }
+  budget.remainingSteps = +(budget.remainingSteps - cost).toFixed(4);
+  return true;
 };
 
 /** 根入口确定的沙盒归属；子流程继承该身份，资源鉴权仍使用自身 runningAppInfo。 */
@@ -92,7 +157,7 @@ const createWorkflowContext = (value: WorkflowContextData): ContextType => {
       if ('runtimeControl' in overrides && !overrides.runtimeControl) {
         throw new Error('Workflow runtime control is unavailable');
       }
-      // 控制状态属于本层执行：复制预算、深度和标记；变量等能力仍由调用方决定是否克隆。
+      // 控制状态属于本层执行：共享预算，复制深度和标记；变量等能力仍由调用方决定是否克隆。
       return createWorkflowContext({
         ...this,
         ...overrides,

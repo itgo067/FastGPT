@@ -1,7 +1,12 @@
+import {
+  appendWorkflowInteractiveValue,
+  filterWorkflowEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { workflowScheduleMessages } from './schedule/messages';
 import { createChatStopController } from '../../chat/stop';
 import { createPollingAbortSignal, isStopRequested } from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
-import { appendWorkflowInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
 
 import { SpanStatusCode } from '@opentelemetry/api';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -16,7 +21,7 @@ import type {
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DispatchFlowResponse, WorkflowDebugResponse, RunWorkflowProps } from './type';
+import type { DispatchFlowResponse, RunWorkflowProps } from './type';
 import { rewriteRuntimeWorkFlow, filterOrphanEdges } from './utils/index';
 import { getEntryPointRuntimeVariables, WorkflowVariableState } from './context/variables';
 import { getUserChatInfo } from '../../../support/user/team/utils';
@@ -28,7 +33,7 @@ import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
+import { createWorkflowRuntimeControl, getWorkflowContext, runWithContext } from './context';
 import { WorkflowMemoryContext } from './context/memory';
 import { createClientAbortTracker } from './utils/clientAbort';
 import type { IncomingMessage } from 'node:http';
@@ -42,7 +47,8 @@ import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
 import type { WorkflowRuntimeControl } from './context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowMaxRunTimes } from '../constants';
+import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
+import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
 import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 
@@ -80,7 +86,7 @@ type Props = Pick<
   runtimeEdges: RuntimeEdgeItemType[];
   req?: IncomingMessage;
   res?: NodeHttpResponse; // 仅供入口 SSE 校验和 v1 断连检测使用，不传入 runtime 或节点执行上下文。
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
+  debugSchedule?: RunWorkflowProps['debugSchedule'];
   nodeResponseWriteConfig: WorkflowNodeResponseWriteConfig;
   agentSandboxPrepareActions?: RunWorkflowProps['agentSandboxPrepareActions'];
   maxFileAmount: number; //已在持久化前计算完成的用户级 Workflow 文件数量和大小上限
@@ -171,8 +177,7 @@ export async function dispatchWorkFlow({
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 0,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -313,15 +318,21 @@ export async function dispatchWorkFlow({
       })
     );
 
+    const maxRunTimes = getWorkflowMaxRunTimes();
+    // 默认按 10 限制整条工作流的叶子并发；若管理员在后台显式调高了并行节点并发上限，则同步放宽总上限避免静默降速。
+    const configuredParallelMax = getWorkflowParallelMaxConcurrency();
+    const maxLeafConcurrency = Math.max(
+      DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+      Number.isFinite(configuredParallelMax) ? configuredParallelMax : 0
+    );
     return await runWithContext(
       {
-        runtimeControl: {
+        runtimeControl: createWorkflowRuntimeControl({
           mode,
-          maxRunTimes: getWorkflowMaxRunTimes(),
-          workflowDispatchDeep: 0,
-          isToolCall: false,
-          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
-        },
+          maxRunTimes,
+          maxLeafConcurrency,
+          leafStopGraceMs
+        }),
         checkIsStopping,
         stopSignal,
         workflowStreamResponse: gatedWorkflowStreamResponse,
@@ -413,18 +424,22 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
   try {
     if (currentWorkflowDispatchDeep > 20) {
       runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
+      const depthErrorText = workflowScheduleMessages.depthLimit;
+      workflowRuntimeSummary.errorCount += 1;
+      workflowRuntimeSummary.errorText ||= depthErrorText;
       return {
+        scheduleError: new UserError(depthErrorText),
         flowUsages: [],
         debugResponse: {
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
           nodeResponses: {},
-          skipNodeQueue: []
+          scheduleError: depthErrorText
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 1,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
-        [DispatchNodeResponseKeyEnum.toolResponse]: null,
+        [DispatchNodeResponseKeyEnum.toolResponse]: { error: depthErrorText },
         [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),
         workflowRuntimeSummary,
         durationSeconds: 0
@@ -465,6 +480,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           async (workflowSpan) => {
             const startTime = Date.now();
             try {
+              assertWorkflowDocumentStructure({
+                nodes: data.runtimeNodes,
+                edges: filterWorkflowEdges(data.runtimeEdges)
+              });
               await rewriteRuntimeWorkFlow({
                 teamId: data.runningAppInfo.teamId,
                 tmbId: data.runningUserInfo.tmbId,
@@ -496,52 +515,29 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 }
               });
 
-              const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
-                logger.debug('Workflow run start', {
-                  maxRunTimes: runtimeControl.maxRunTimes,
-                  ...getWorkflowSource(data.runningAppInfo)
-                });
-                const workflowQueue = new WorkflowQueue({
-                  data,
-                  resolve,
-                  workflowRuntimeSummary,
-                  stopSignal: bridgedSignal,
-                  defaultSkipNodeQueue:
-                    data.lastInteractive?.skipNodeQueue || data.defaultSkipNodeQueue
-                });
-
-                const debugInteractiveEntryIds =
-                  runtimeControl.mode === 'debug' ? data.lastInteractive?.entryNodeIds : undefined;
-                entryNodes.forEach((node) => {
-                  workflowQueue.addActiveNode(
-                    node.nodeId,
-                    debugInteractiveEntryIds?.includes(node.nodeId)
-                  );
-                });
+              const workflowQueue = new WorkflowQueue({
+                data,
+                workflowRuntimeSummary,
+                stopSignal: bridgedSignal
               });
+              await workflowQueue.run(entryNodes.map((node) => node.nodeId));
 
               const isStoppingNow = isStopRequested({
                 stopSignal: bridgedSignal,
                 checkIsStopping: context.checkIsStopping
               });
               // Get interactive node response.
-              const interactiveResult = (() => {
-                if (!isStoppingNow && workflowQueue.nodeInteractiveResponse) {
-                  const interactiveAssistant = workflowQueue.handleInteractiveResult({
-                    entryNodeIds: workflowQueue.nodeInteractiveResponse.entryNodeIds,
-                    interactiveResponse: workflowQueue.nodeInteractiveResponse.interactiveResponse,
-                    nodeResponseId: workflowQueue.nodeInteractiveResponse.nodeResponseId
-                  });
-                  if (workflowQueue.isRootRuntime) {
-                    appendWorkflowInteractiveValue({
-                      values: workflowQueue.chatAssistantResponse,
-                      interactive: interactiveAssistant.interactive!
-                    });
-                  }
-                  return interactiveAssistant.interactive;
-                }
-              })();
-
+              const interactiveResult =
+                !isStoppingNow && !workflowQueue.scheduleError
+                  ? workflowQueue.handleInteractiveResult()
+                  : undefined;
+              if (interactiveResult && workflowQueue.isRootRuntime) {
+                appendWorkflowInteractiveValue({
+                  values: workflowQueue.chatAssistantResponse,
+                  interactive: interactiveResult
+                });
+              }
+              workflowQueue.releaseLocalOutputs();
               const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
 
               workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
@@ -570,6 +566,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 : workflowQueue.memoryContext.toRecord();
 
               return {
+                ...(workflowQueue.scheduleError
+                  ? { scheduleError: workflowQueue.scheduleError }
+                  : {}),
                 flowUsages: workflowQueue.chatNodeUsages,
                 debugResponse: workflowQueue.getDebugResponse(),
                 workflowInteractiveResponse: interactiveResult,

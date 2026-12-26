@@ -1,3 +1,5 @@
+import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { delay } from '@fastgpt/global/common/system/utils';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -124,6 +126,7 @@ describe('Channel ModelTest auto-start', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => {
       root.unmount();
     });
@@ -197,5 +200,241 @@ describe('Channel ModelTest auto-start', () => {
   it('skips auto-testing when the channel has no matched models', async () => {
     await renderModal([]);
     expect(mocks.testModel).not.toHaveBeenCalled();
+  });
+
+  it('paces 6 fast-returning models within the 5 QPS window and concurrency limit without false failures', async () => {
+    vi.useFakeTimers();
+    try {
+      const sixModels = Array.from({ length: 6 }, (_, idx) => ({
+        modelId: `id-${idx + 1}`,
+        model: `model-${idx + 1}`,
+        name: `Model ${idx + 1}`,
+        provider: 'OpenAI'
+      }));
+      mocks.availableModels = sixModels;
+
+      // 模拟服务端 1s 固定窗口 5 QPS 限流，并在 150ms 后快速返回。
+      let windowExpiresAt = 0;
+      let windowCount = 0;
+      let activeCount = 0;
+      let maxActiveCount = 0;
+      const executedIds: string[] = [];
+
+      mocks.testModel.mockImplementation(({ modelId }: { modelId: string }) => {
+        const now = Date.now();
+        if (now > windowExpiresAt) {
+          windowExpiresAt = now + 1000;
+          windowCount = 0;
+        }
+        windowCount++;
+        if (windowCount > 5) {
+          return Promise.reject(ERROR_ENUM.tooManyRequest);
+        }
+
+        executedIds.push(modelId);
+        activeCount++;
+        maxActiveCount = Math.max(maxActiveCount, activeCount);
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            activeCount--;
+            resolve();
+          }, 150);
+        });
+      });
+
+      await renderModal(sixModels.map((item) => item.model));
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+      expect(maxActiveCount).toBe(5);
+
+      // 前 5 个模型 150ms 返回后，第 6 个模型应等待窗口开启而非立即撞上 429。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+
+      // 推进到下个派发窗口并完成第 6 个请求。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1200);
+      });
+
+      expect(mocks.testModel).toHaveBeenCalledTimes(6);
+      expect(executedIds).toEqual(sixModels.map((item) => item.modelId));
+      expect(mocks.toast).not.toHaveBeenCalled();
+
+      const statusLabels = [...container.querySelectorAll('tbody tr span')].map((el) =>
+        el.textContent?.trim()
+      );
+      expect(statusLabels).toEqual(Array(6).fill('common:Success'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('requeues only the rejected rows when the first five requests reach the server late', async () => {
+    vi.useFakeTimers();
+    const models = Array.from({ length: 8 }, (_, i) => ({
+      modelId: `id-${i}`,
+      model: `model-${i}`,
+      name: `Model ${i}`,
+      provider: 'OpenAI'
+    }));
+    mocks.availableModels = models;
+    const start = Date.now();
+    const executed: string[] = [];
+    mocks.testModel.mockImplementation(async ({ modelId }: { modelId: string }) => {
+      // 首批在 400ms 才进入服务端窗口，1100ms 派发的后三项全部被挡在模型调用之前。
+      if (Date.now() - start < 400) await delay(400);
+      if (Date.now() - start < 1400 && executed.length >= 5) {
+        await delay(modelId === 'id-7' ? 300 : 50);
+        throw ERROR_RESPONSE[ERROR_ENUM.tooManyRequest];
+      }
+      executed.push(modelId);
+    });
+
+    await renderModal(models.map((item) => item.model));
+    await act(() => vi.advanceTimersByTimeAsync(2400));
+    // 最后一条限流响应在 1400ms 返回，同一弹窗内的重试都要等新的派发窗口。
+    expect(mocks.testModel).toHaveBeenCalledTimes(8);
+    expect(container.querySelectorAll('tbody tr span')[5].textContent).toBe(
+      'config_model:waiting_test'
+    );
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(mocks.testModel).toHaveBeenCalledTimes(11);
+    expect(executed.sort()).toEqual(models.map((item) => item.modelId));
+    expect([...container.querySelectorAll('tbody tr span')].map((el) => el.textContent)).toEqual(
+      Array(8).fill('common:Success')
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('retries a member limit only once and never replays a provider 429', async () => {
+    vi.useFakeTimers();
+    mocks.testModel
+      .mockRejectedValueOnce({ code: 429, statusText: 'error', message: 'upstream' })
+      .mockRejectedValue(ERROR_RESPONSE[ERROR_ENUM.tooManyRequest]);
+    await renderModal(['gpt-4o', 'qwen-plus']);
+    await act(() => vi.advanceTimersByTimeAsync(3300));
+    expect(mocks.testModel.mock.calls.map(([query]) => query.modelId)).toEqual([
+      'id-1',
+      'id-2',
+      'id-2'
+    ]);
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    expect([...container.querySelectorAll('tbody tr span')].map((el) => el.textContent)).toEqual([
+      'common:failed',
+      'common:failed'
+    ]);
+  });
+
+  it('cancels the pending retry when the modal closes during cooldown', async () => {
+    vi.useFakeTimers();
+    mocks.testModel.mockRejectedValueOnce(ERROR_RESPONSE[ERROR_ENUM.tooManyRequest]);
+    await renderModal(['gpt-4o']);
+    expect(container.querySelector('tbody tr span')?.textContent).toBe('config_model:waiting_test');
+    await act(() => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    await act(() => vi.advanceTimersByTimeAsync(2200));
+    expect(mocks.testModel).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('cancels queued model tests when the modal unmounts mid-batch', async () => {
+    vi.useFakeTimers();
+    try {
+      const sevenModels = Array.from({ length: 7 }, (_, idx) => ({
+        modelId: `cancel-id-${idx + 1}`,
+        model: `cancel-model-${idx + 1}`,
+        name: `Cancel Model ${idx + 1}`,
+        provider: 'OpenAI'
+      }));
+      mocks.availableModels = sevenModels;
+      mocks.testModel.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 100);
+          })
+      );
+
+      await renderModal(sevenModels.map((item) => item.model));
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      // 第 6、7 个模型正在等待下一派发窗口；此时卸载弹窗应立即取消剩余派发。
+      await act(async () => {
+        root.unmount();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the next rate-limit slot when immediately re-testing a single row after 5 fast models finish', async () => {
+    vi.useFakeTimers();
+    try {
+      const fiveModels = Array.from({ length: 5 }, (_, idx) => ({
+        modelId: `retest-id-${idx + 1}`,
+        model: `retest-model-${idx + 1}`,
+        name: `Retest Model ${idx + 1}`,
+        provider: 'OpenAI'
+      }));
+      mocks.availableModels = fiveModels;
+
+      let windowExpiresAt = 0;
+      let windowCount = 0;
+      const executedIds: string[] = [];
+
+      mocks.testModel.mockImplementation(({ modelId }: { modelId: string }) => {
+        const now = Date.now();
+        if (now > windowExpiresAt) {
+          windowExpiresAt = now + 1000;
+          windowCount = 0;
+        }
+        windowCount++;
+        if (windowCount > 5) {
+          return Promise.reject(ERROR_ENUM.tooManyRequest);
+        }
+        executedIds.push(modelId);
+        return new Promise<void>((resolve) => {
+          setTimeout(resolve, 150);
+        });
+      });
+
+      await renderModal(fiveModels.map((item) => item.model));
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+
+      // 首批 5 个模型 150ms 完成，立即在 210ms 点击首行单行复测按钮。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(210);
+      });
+      const firstRowButton = container.querySelector<HTMLButtonElement>(
+        'button[data-testid="single-test"]'
+      );
+      expect(firstRowButton).not.toBeNull();
+
+      await act(async () => {
+        firstRowButton?.click();
+      });
+      // 额度未恢复前，首行应处于等待态而非立刻发出第 6 次请求命中 429。
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+      expect(container.querySelector('tbody tr span')?.textContent?.trim()).toBe(
+        'config_model:waiting_test'
+      );
+
+      // 推进跨过 1.1s 派发窗口并完成复测，首行应执行第 6 次探测并保持成功。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(mocks.testModel).toHaveBeenCalledTimes(6);
+      expect(executedIds).toEqual([...fiveModels.map((item) => item.modelId), 'retest-id-1']);
+      expect(container.querySelector('tbody tr span')?.textContent?.trim()).toBe('common:Success');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

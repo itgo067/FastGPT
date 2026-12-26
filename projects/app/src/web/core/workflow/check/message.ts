@@ -11,7 +11,7 @@ import { type PluginStatusType, PluginStatusEnum } from '@fastgpt/global/core/pl
 import appErrList from '@fastgpt/global/common/error/code/app';
 import pluginErrList from '@fastgpt/global/common/error/code/plugin';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { resolvePluginDataErrorIssueCode } from './error';
+import { resolvePluginDataErrorIssueCode } from '@fastgpt/workflow-core/validation/resource';
 import type { WorkflowRuleIssue } from '@/web/core/workflow/type';
 
 type WorkflowCheckMessageParams = { inputName?: string; model?: string; nodeName?: string };
@@ -32,14 +32,6 @@ export const getWorkflowInputName = (
     (key && (t ? translateDynamicKey(t, { key, options: { defaultValue: key } }) : key))
   );
 };
-
-const fieldLabelKeys = {
-  variable: i18nT('common:core.workflow.variable'),
-  value: i18nT('common:value'),
-  dataset_quote: i18nT('common:core.workflow.Dataset quote'),
-  question_guide: i18nT('common:core.app.Question Guide'),
-  tts: i18nT('common:core.app.tts.Speech model')
-} as const;
 
 /** 每个翻译 key 保留静态字面量，避免清理脚本漏识别。 */
 const workflowCheckMessageKeys = {
@@ -291,16 +283,10 @@ export const formatWorkflowRuleIssue = ({
 }): WorkflowCheckIssue => {
   const translateLabel = (label: string) => (t ? translateDynamicKey(t, { key: label }) : label);
 
-  const inputName = (() => {
-    if (issue.fieldLabel) {
-      return translateLabel(fieldLabelKeys[issue.fieldLabel]);
-    }
-    return (
-      getWorkflowInputName(issue.params, t) ??
-      getWorkflowInputName(getWorkflowInputNameParams({ node, input: issue.input }), t) ??
-      (issue.fallbackLabel ? translateLabel(issue.fallbackLabel) : issue.input?.key)
-    );
-  })();
+  const inputName =
+    getWorkflowInputName(issue.params, t) ??
+    getWorkflowInputName(getWorkflowInputNameParams({ node, input: issue.input }), t) ??
+    (issue.fallbackLabel ? translateLabel(issue.fallbackLabel) : issue.input?.key);
 
   return {
     nodeId: node?.nodeId ?? '__chat_config__',

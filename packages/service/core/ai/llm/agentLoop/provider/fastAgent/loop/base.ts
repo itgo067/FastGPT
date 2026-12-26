@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { AgentLoopPause } from '../../../domain/result';
+import { workflowScheduleMessages } from '../../../../../../workflow/dispatch/schedule/messages';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
   ChatCompletionMessageParam,
@@ -16,7 +18,9 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { CreateLLMResponseProps } from '../../../../request';
 import { createLLMResponse } from '../../../../request';
+import type { BlockedToolCallReason } from '../../../../request/types';
 import { compressRequestMessages, compressToolResponse } from '../../../../compress';
+import { repeatedBatchError, repeatedBatchLimit, repeatedBatchReminder } from './constants';
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
@@ -30,6 +34,7 @@ import type {
   AgentLoopToolExecutionResult,
   AgentLoopUsage
 } from './type';
+import type { AgentLoopLeafConcurrencyRunner } from '../../../domain/runtime';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { normalizeToolResponseContent } from '@fastgpt/global/core/ai/llm/utils';
@@ -46,11 +51,13 @@ import {
   isStopRequested,
   raceWithLeafStopGrace,
   STOPPED_TOOL_RESPONSE_TEXT,
+  type RaceWithLeafStopGraceResult,
   type StopChildSchedulerTracker
 } from '../../../../../../../common/system/abort';
 
 type RunAgentCallProps<TChildrenResponse = unknown> = {
   maxRunAgentTimes: number;
+  consumeStep?: () => boolean;
   lang?: localeType;
   completionPolicy?: AgentLoopCompletionPolicy;
   getCheckpointContext?: () => Promise<string>;
@@ -70,6 +77,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  runWithLeafConcurrency?: AgentLoopLeafConcurrencyRunner;
   userKey?: CreateLLMResponseProps['userKey'];
   teamId: string;
 
@@ -167,6 +175,21 @@ type RunAgentResponse<TChildrenResponse = unknown> = {
   finish_reason: CompletionFinishReason | undefined;
 };
 
+/** 按原顺序比较工具名和参数内容。被拦截的参数可能已替换为 {}，不能与修正后的合法空参混淆。 */
+const buildToolCallSignature = (
+  toolCalls: ChatCompletionMessageToolCall[],
+  blockedToolCalls: Record<string, BlockedToolCallReason>
+): string =>
+  toolCalls
+    .map((toolCall) => {
+      const argHash = createHash('sha256')
+        .update(toolCall.function.arguments ?? '')
+        .digest('hex')
+        .slice(0, 16);
+      return `${toolCall.function.name}:${argHash}:${blockedToolCalls[toolCall.id] ?? ''}`;
+    })
+    .join(',');
+
 /**
  * 上下文压缩，内部会判断是否需要压缩
  */
@@ -240,6 +263,7 @@ export const onCompressContext = async ({
  */
 export const runAgentLoop = async <TChildrenResponse = unknown>({
   maxRunAgentTimes,
+  consumeStep,
   lang,
   completionPolicy,
   getCheckpointContext,
@@ -255,6 +279,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   leafStopGraceMs,
   enterChildScheduler,
   runInToolSchedulerScope,
+  runWithLeafConcurrency,
 
   onAfterCompressContext,
   getActivePlan,
@@ -278,17 +303,45 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   const isStopping = () => isStopRequested({ stopSignal, checkIsStopping: isAborted });
   const exitScheduler = enterChildScheduler?.();
 
+  /** 统一给 LLM 调用、压缩与叶子工具叠加请求级并发约束与 1s 停止兜底；子工作流工具在进入子调度时提前还卡。 */
+  const runWithLeafGraceAndConcurrency = async <T>({
+    task,
+    childTracker
+  }: {
+    task: () => Promise<T>;
+    childTracker?: StopChildSchedulerTracker;
+  }): Promise<RaceWithLeafStopGraceResult<T>> => {
+    if (isStopping()) {
+      return { status: 'detached' };
+    }
+    const runGraced = () =>
+      raceWithLeafStopGrace({
+        task,
+        stopSignal,
+        checkIsStopping: isAborted,
+        childTracker,
+        graceMs: leafStopGraceMs
+      });
+    if (!runWithLeafConcurrency) {
+      return runGraced();
+    }
+    const concurrencyResult = await runWithLeafConcurrency({
+      task: runGraced,
+      childTracker
+    });
+    return concurrencyResult.status === 'aborted'
+      ? { status: 'detached' }
+      : concurrencyResult.value;
+  };
+
   const runWithToolLeafGrace = async <T>(execute: () => Promise<T>) => {
     if (isStopping()) {
       return { status: 'detached' as const };
     }
     const executeWithTracker = (childTracker?: StopChildSchedulerTracker) =>
-      raceWithLeafStopGrace({
+      runWithLeafGraceAndConcurrency({
         task: execute,
-        stopSignal,
-        checkIsStopping: isAborted,
-        childTracker,
-        graceMs: leafStopGraceMs
+        childTracker
       });
     return runInToolSchedulerScope
       ? runInToolSchedulerScope(executeWithTracker)
@@ -406,6 +459,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       requestMessages.push(...newMessages);
       if (requestMessagesTokenCount !== undefined && newMessages.length > 0) {
         requestMessagesTokenCount += await countGptMessagesTokens({
+          source: 'agent_context',
           messages: newMessages
         });
       }
@@ -421,6 +475,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       assistantMessages.push(message);
       await appendRequestMessages(message);
       onUserMessage?.({ content, source: 'server' });
+      return message;
     };
 
     let inputTokens: number = 0;
@@ -435,7 +490,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
     // 处理 tool 里的交互
     if (childrenInteractiveParams) {
-      const toolStartTime = Date.now();
+      let interactiveToolActiveMs = 0;
+      let interactiveToolStartTime: number | undefined;
       const resumedToolCall = requestMessages
         .flatMap((message) =>
           message.role === ChatCompletionRequestMessageRoleEnum.Assistant
@@ -465,13 +521,23 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           content: toolContentParts
         },
         caughtErrorMessage: interactiveToolErrorMessage
-      } = await executeToolWithStopGrace(() =>
-        onRunInteractiveTool({
-          ...childrenInteractiveParams,
-          call: resumedToolCall,
-          messages: requestMessages
-        })
-      );
+      } = await executeToolWithStopGrace(async () => {
+        const startTime = Date.now();
+        interactiveToolStartTime = startTime;
+        try {
+          return await onRunInteractiveTool({
+            ...childrenInteractiveParams,
+            call: resumedToolCall,
+            messages: requestMessages
+          });
+        } finally {
+          interactiveToolActiveMs += Date.now() - startTime;
+          interactiveToolStartTime = undefined;
+        }
+      });
+      const interactiveExecActiveMs =
+        interactiveToolActiveMs +
+        (interactiveToolStartTime === undefined ? 0 : Date.now() - interactiveToolStartTime);
 
       const toolContent = buildToolMessageContent({
         content: toolContentParts,
@@ -485,7 +551,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         assistantMessages: toolAssistantMessages,
         assistantResponses: toolAssistantResponses,
         errorMessage: interactiveToolErrorMessage || errorMessage,
-        seconds: +((Date.now() - toolStartTime) / 1000).toFixed(2),
+        seconds: +(interactiveExecActiveMs / 1000).toFixed(2),
         usages: toolUsages,
         metadata,
         interactive: isStopping() ? undefined : interactive
@@ -537,13 +603,29 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
     // Agent loop
     const requestIds: string[] = [];
-    // 只限制工具顺序和参数长度都连续相同的轮次，避免将正常的多工具任务误判为模型幻觉。
-    let lastConsecutiveToolSignature: string | undefined;
-    let consecutiveSameToolRequestTimes = 0;
+    const hiddenTools = new WeakSet<ChatCompletionMessageToolCall>();
+    // 只在当前 loop 统计连续无正文的同批请求，上下文压缩不改变计数。
+    let lastBatch:
+      | {
+          signature: string;
+          count: number;
+          calls: ChatCompletionMessageToolCall[];
+        }
+      | undefined;
     while (runTimes < maxRunAgentTimes) {
       if (isStopping()) {
         break;
       }
+      if (consumeStep && !consumeStep()) {
+        requestError = new Error(workflowScheduleMessages.stepLimit);
+        break;
+      }
+      // 下一轮确实获准后再提示，避免暂停或预算耗尽时写入多余指令。
+      const reminder =
+        lastBatch?.count === repeatedBatchLimit
+          ? await appendContinuationMessage(repeatedBatchReminder)
+          : undefined;
+
       let stopAgentLoop = false;
 
       // 费用限制由 workflow 入口统一校验；这里保留单轮 usage 明细，便于上层累计。
@@ -551,7 +633,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
       // 1. Compress request messages
       {
-        const compressRace = await raceWithLeafStopGrace({
+        const compressRace = await runWithLeafGraceAndConcurrency({
           task: () =>
             onCompressContext({
               activePlan: getActivePlan?.(),
@@ -565,10 +647,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               tools: body.tools,
               userKey,
               teamId
-            }),
-          stopSignal,
-          checkIsStopping: isAborted,
-          graceMs: leafStopGraceMs
+            })
         });
         if (compressRace.status === 'detached') {
           finish_reason = 'close';
@@ -594,52 +673,64 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
 
+      // 压缩可能替换整段历史。只补回本轮出站指令，不重复写入历史或发事件。
+      const tail = requestMessages.at(-1);
+      if (
+        reminder &&
+        !(tail?.role === reminder.role && tail.hideInUI && tail.content === reminder.content)
+      ) {
+        await appendRequestMessages(reminder);
+      }
+
       // 工具执行使用本轮请求快照，工具结果随后单独追加到 requestMessages。
       const cloneRequestMessages = requestMessages.slice();
 
       // 2. Request LLM
-      const requestStartTime = Date.now();
       const responseId = getNanoid();
-      let firstTokenTime: number | undefined;
-      onLLMRequestStart?.({
-        responseId,
-        requestIndex: runTimes,
-        modelName: modelData.name
-      });
-      const llmRace = await raceWithLeafStopGrace({
-        task: () =>
-          createLLMResponse({
-            throwError: false,
-            fileContext,
-            body: {
-              ...body,
-              max_tokens,
-              model: modelData,
-              messages: requestMessages,
-              tool_choice: consecutiveSameToolRequestTimes >= 5 ? 'none' : 'auto',
-              toolCallMode: modelData.config.toolChoice ? 'toolChoice' : 'prompt',
-              parallel_tool_calls: body.parallel_tool_calls ?? true
-            },
-            userKey,
-            teamId,
-            isAborted,
-            signal: stopSignal,
-            onReasoning: (event) => {
-              if (isStopping()) return;
-              firstTokenTime ??= Date.now();
-              onReasoning?.(event);
-            },
-            onStreaming: (event) => {
-              if (isStopping()) return;
-              firstTokenTime ??= Date.now();
-              onStreaming?.(event);
-            },
-            onToolCall,
-            onToolParam
-          }),
-        stopSignal,
-        checkIsStopping: isAborted,
-        graceMs: leafStopGraceMs
+      let firstTokenElapsedMs: number | undefined;
+      let requestActiveMs = 0;
+      const llmRace = await runWithLeafGraceAndConcurrency({
+        task: async () => {
+          const requestStartTime = Date.now();
+          onLLMRequestStart?.({
+            responseId,
+            requestIndex: runTimes,
+            modelName: modelData.name
+          });
+          try {
+            return await createLLMResponse({
+              throwError: false,
+              fileContext,
+              body: {
+                ...body,
+                max_tokens,
+                model: modelData,
+                messages: requestMessages,
+                tool_choice: 'auto',
+                toolCallMode: modelData.config.toolChoice ? 'toolChoice' : 'prompt',
+                parallel_tool_calls: body.parallel_tool_calls ?? true
+              },
+              userKey,
+              teamId,
+              isAborted,
+              signal: stopSignal,
+              onReasoning: (event) => {
+                if (isStopping()) return;
+                firstTokenElapsedMs ??= Date.now() - requestStartTime;
+                onReasoning?.(event);
+              },
+              onStreaming: (event) => {
+                if (isStopping()) return;
+                firstTokenElapsedMs ??= Date.now() - requestStartTime;
+                onStreaming?.(event);
+              },
+              onToolCall,
+              onToolParam
+            });
+          } finally {
+            requestActiveMs = Date.now() - requestStartTime;
+          }
+        }
       });
       if (llmRace.status === 'detached') {
         finish_reason = 'close';
@@ -683,11 +774,9 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           cacheCreationTokens: usage.cacheCreationTokens,
           totalPoints
         },
-        seconds: +((Date.now() - requestStartTime) / 1000).toFixed(2),
+        seconds: +(requestActiveMs / 1000).toFixed(2),
         firstTokenTime:
-          firstTokenTime === undefined
-            ? undefined
-            : +((firstTokenTime - requestStartTime) / 1000).toFixed(2),
+          firstTokenElapsedMs === undefined ? undefined : +(firstTokenElapsedMs / 1000).toFixed(2),
         error: error ?? responseEmptyTip
       });
       // 请求后赋值操作
@@ -706,22 +795,6 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         if (requestError) {
           break;
         }
-        if (answer) {
-          lastConsecutiveToolSignature = undefined;
-          consecutiveSameToolRequestTimes = 0;
-        } else if (toolCalls.length) {
-          const currentToolSignature = toolCalls
-            .map((toolCall) => `${toolCall.function.name}:${toolCall.function.arguments.length}`)
-            .join(',');
-
-          if (currentToolSignature === lastConsecutiveToolSignature) {
-            consecutiveSameToolRequestTimes++;
-          } else {
-            lastConsecutiveToolSignature = currentToolSignature;
-            consecutiveSameToolRequestTimes = 1;
-          }
-        }
-
         if (responseEmptyTip) {
           requestError = responseEmptyTip;
           break;
@@ -735,6 +808,11 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
 
       if (toolCalls.length) {
+        // 提示后先比较整批，再处理正文重置，避免模型附带正文绕过拦截。
+        const signature = buildToolCallSignature(toolCalls, blockedToolCalls);
+        const previous = lastBatch?.signature === signature ? lastBatch : undefined;
+        const repeated = previous?.count === repeatedBatchLimit;
+
         // 3. Call tools
         const continuationMessages: string[] = [];
         type ToolRunResult = {
@@ -746,6 +824,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           continuationMessage?: string;
         };
 
+        const blockedResponse = (reason: BlockedToolCallReason) => {
+          if (reason === 'length')
+            return parseI18nString(LLM_TOOL_CALL_ARGUMENTS_TRUNCATED_RESPONSE, lang);
+          if (reason === 'invalid_args')
+            return parseI18nString(LLM_TOOL_CALL_ARGUMENTS_INVALID_RESPONSE, lang);
+          return MODERATION_BLOCKED_REPLACE_TEXT;
+        };
+
         const runTool = async ({
           tool
         }: {
@@ -755,15 +841,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           // 不触发真实工具副作用，按原因回填固定文案，让模型在下一轮自主修正或继续。
           const blockedReason = blockedToolCalls[tool.id];
           if (blockedReason) {
-            const response = (() => {
-              if (blockedReason === 'length') {
-                return parseI18nString(LLM_TOOL_CALL_ARGUMENTS_TRUNCATED_RESPONSE, lang);
-              }
-              if (blockedReason === 'invalid_args') {
-                return parseI18nString(LLM_TOOL_CALL_ARGUMENTS_INVALID_RESPONSE, lang);
-              }
-              return MODERATION_BLOCKED_REPLACE_TEXT;
-            })();
+            const response = blockedResponse(blockedReason);
             onToolRunEnd?.({
               call: tool,
               response,
@@ -783,10 +861,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             };
           }
 
-          const toolStartTime = Date.now();
-          onToolRunStart?.({
-            call: tool
-          });
+          let toolActiveMs = 0;
+          let currentToolStartTime: number | undefined;
           const {
             result: {
               response,
@@ -804,33 +880,59 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             },
             caughtErrorMessage: toolErrorMessage
           } = await executeToolWithStopGrace(
-            () =>
-              onRunTool({
-                call: tool,
-                messages: cloneRequestMessages,
-                assistantMessage: llmAssistantMessage
-              }),
+            async () => {
+              const startTime = Date.now();
+              currentToolStartTime = startTime;
+              onToolRunStart?.({
+                call: tool
+              });
+              try {
+                return await onRunTool({
+                  call: tool,
+                  messages: cloneRequestMessages,
+                  assistantMessage: llmAssistantMessage
+                });
+              } finally {
+                toolActiveMs += Date.now() - startTime;
+                currentToolStartTime = undefined;
+              }
+            },
             { skipResponseCompressOnFallback: true }
           );
-          // Compress tool response
+          if (hideInUI) hiddenTools.add(tool);
+          const toolExecActiveMs =
+            toolActiveMs +
+            (currentToolStartTime === undefined ? 0 : Date.now() - currentToolStartTime);
+          // 工具执行与结果压缩独立排队，仅累计获准后的实际执行耗时。
+          let compressActiveMs = 0;
           const { toolFinalResponse, toolResponseCompress, isCompressed } = await (async () => {
-            if (skipResponseCompress || isStopping()) {
-              return {
-                toolFinalResponse: normalizeToolResponseContent(response),
-                isCompressed: false
-              };
-            }
+            const raw = {
+              toolResponseCompress: undefined,
+              toolFinalResponse: normalizeToolResponseContent(response),
+              isCompressed: false
+            };
+            if (skipResponseCompress || isStopping()) return raw;
 
-            const compressStartTime = Date.now();
-            const compressionResult = await compressToolResponse({
-              response,
-              model: modelData,
-              reasoningEffort: body.reasoning_effort,
-              userKey,
-              teamId,
-              checkIsStopping: isAborted,
-              signal: stopSignal
+            const compressionRace = await runWithLeafGraceAndConcurrency({
+              task: async () => {
+                const compressStartTime = Date.now();
+                try {
+                  return await compressToolResponse({
+                    response,
+                    model: modelData,
+                    reasoningEffort: body.reasoning_effort,
+                    userKey,
+                    teamId,
+                    checkIsStopping: isAborted,
+                    signal: stopSignal
+                  });
+                } finally {
+                  compressActiveMs = Date.now() - compressStartTime;
+                }
+              }
             });
+            if (compressionRace.status === 'detached') return raw;
+            const compressionResult = compressionRace.value;
             const { compressed: compressed_context, usage: compressionUsage } = compressionResult;
             const normalizedCompressedContext = normalizeToolResponseContent(compressed_context);
             if (compressionUsage) {
@@ -842,14 +944,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                   modelName: modelData.name,
                   usage: compressionUsage,
                   requestIds: compressionResult.requestIds ?? [],
-                  seconds: +((Date.now() - compressStartTime) / 1000).toFixed(2)
+                  seconds: +(compressActiveMs / 1000).toFixed(2)
                 }
               };
             }
 
             return {
               toolFinalResponse: normalizedCompressedContext,
-              isCompressed: normalizedCompressedContext !== normalizeToolResponseContent(response)
+              isCompressed: normalizedCompressedContext !== raw.toolFinalResponse
             };
           })();
 
@@ -868,7 +970,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             ...(toolErrorMessage || errorMessage
               ? { errorMessage: toolErrorMessage || errorMessage }
               : {}),
-            seconds: +((Date.now() - toolStartTime) / 1000).toFixed(2),
+            seconds: +((toolExecActiveMs + compressActiveMs) / 1000).toFixed(2),
             usages: [...toolUsages, ...(toolResponseCompress ? [toolResponseCompress.usage] : [])],
             toolResponseCompress,
             metadata,
@@ -921,7 +1023,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         const safeBatchToolSize = Math.max(1, batchToolSize);
         let toolIndex = 0;
 
-        while (toolIndex < toolCalls.length) {
+        // 整批拦截必须早于第一个串行或并行工具，已产生的模型用量仍按本轮结算。
+        while (!repeated && toolIndex < toolCalls.length) {
           const currentTool = toolCalls[toolIndex];
 
           // 只能串行的工具
@@ -967,11 +1070,18 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           }
         }
 
-        // 暂停之后的调用尚未执行，显式记录跳过结果，保证原始多工具消息始终完整配对。
-        for (const tool of toolCalls.slice(toolIndex)) {
+        // 与暂停后剩余的调用一样，逐条配对未执行结果，保留审核及参数错误的原始提示。
+        const skipMessage = repeated
+          ? parseI18nString(repeatedBatchError, lang)
+          : 'Tool was not executed because a preceding tool paused or stopped the loop.';
+        for (; toolIndex < toolCalls.length; toolIndex++) {
+          const tool = toolCalls[toolIndex];
+          const reason = blockedToolCalls[tool.id];
           const response = isStopping()
             ? STOPPED_TOOL_RESPONSE_TEXT
-            : 'Tool was not executed because a preceding tool paused or stopped the loop.';
+            : repeated && reason
+              ? blockedResponse(reason)
+              : skipMessage;
           const toolMessage: ChatCompletionMessageParam = {
             role: ChatCompletionRequestMessageRoleEnum.Tool,
             tool_call_id: tool.id,
@@ -979,8 +1089,27 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           };
           assistantMessages.push(toolMessage);
           await appendRequestMessages(toolMessage);
-          onToolRunEnd?.({ call: tool, response, seconds: 0 });
+          onToolRunEnd?.({
+            call: tool,
+            response,
+            seconds: 0,
+            // 未执行的重复批次按同一位置继承上次的隐藏状态。
+            ...(repeated && hiddenTools.has(previous.calls[toolIndex]) && { hideInUI: true }),
+            ...(repeated && { usages: [] })
+          });
         }
+        if (repeated) {
+          if (!isStopping()) requestError = new Error(skipMessage);
+          break;
+        }
+
+        lastBatch = answer
+          ? undefined
+          : {
+              signature,
+              count: (previous?.count ?? 0) + 1,
+              calls: toolCalls
+            };
 
         // 先补齐同一 assistant 的全部工具结果，再追加 User，避免破坏工具调用配对。
         if (!pause && !stopAgentLoop && !isStopping()) {
@@ -993,10 +1122,15 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
       if (toolCalls.length > 0) {
+        if (runTimes >= maxRunAgentTimes) {
+          requestError = new Error(`Agent loop reached max run times: ${maxRunAgentTimes}`);
+          break;
+        }
         continue;
       }
 
       // 只有模型自然结束时，才由业务策略决定是否追加指令继续。
+      lastBatch = undefined;
       try {
         if (!completionPolicy) break;
         const decision = await completionPolicy({ requestIndex: runTimes, answerText: answer });

@@ -32,7 +32,7 @@ import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import type { ClientSession } from '../../common/mongo';
 import { removeS3TTL } from '../../common/s3/utils';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
-import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
+import { encryptSecretValue, decryptSecretValue } from '../../common/secret/utils';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
@@ -1008,7 +1008,7 @@ export const updateInteractiveChat = async ({
 
         // 如果是密码类型，加密后存储
         if (item.type === FlowNodeInputTypeEnum.password) {
-          const decryptedVal = anyValueDecrypt(itemValue);
+          const decryptedVal = decryptSecretValue(itemValue);
           if (typeof decryptedVal === 'string') {
             return {
               ...item,
@@ -1038,8 +1038,10 @@ export const updateInteractiveChat = async ({
       chatItem.value.pop();
     }
 
-    // 将最新的 interactive 赋值给最后一条消息（最后一条必然是带交互的消息）
-    chatItem.value[chatItem.value.length - 1].interactive = interactive;
+    // 欠费卡已移除，不能把旧断点挂到前一条消息上，或在空回复上回写。
+    if (finalInteractive.type !== 'paymentPause') {
+      chatItem.value[chatItem.value.length - 1].interactive = interactive;
+    }
   }
 
   // Update current items

@@ -1,6 +1,6 @@
 import { WorkflowIOValueTypeEnum } from '../../../constants';
 import { FlowNodeInputTypeEnum } from '../../../node/constant';
-import type { InteractiveNodeResponseType } from './type';
+import type { InteractiveNodeResponseType, WorkflowInteractiveResponseType } from './type';
 
 const VALID_WORKFLOW_IO_VALUE_TYPES = new Set<unknown>(Object.values(WorkflowIOValueTypeEnum));
 
@@ -41,6 +41,17 @@ export const normalizeOptionalNumericLimit = <T>(value: T): Exclude<T, '' | null
 const OPTIONAL_NUMERIC_LIMIT_KEYS = ['maxLength', 'minLength', 'max', 'min'] as const;
 type OptionalNumericLimitKey = (typeof OPTIONAL_NUMERIC_LIMIT_KEYS)[number];
 type FormItemNumericLimitFields = Partial<Record<OptionalNumericLimitKey, unknown>>;
+
+/** 迁移旧表单时只移除空限制，保留原始 valueType 供发布校验。 */
+export const stripEmptyFormNumericLimits = (item: Record<string, unknown>) => {
+  const result = { ...item };
+  for (const key of OPTIONAL_NUMERIC_LIMIT_KEYS) {
+    if (Object.hasOwn(item, key) && normalizeOptionalNumericLimit(item[key]) === undefined) {
+      delete result[key];
+    }
+  }
+  return result;
+};
 
 /** 归一化持久化/运行时表单输入项：补齐合法 valueType，并将空数值限制转为 undefined（保留 0）。 */
 export const normalizeUserInputFormItem = <
@@ -86,3 +97,27 @@ export const isReferenceOptionFormItem = (item: { type: unknown; listInputType?:
   (item.type === FlowNodeInputTypeEnum.select ||
     item.type === FlowNodeInputTypeEnum.multipleSelect) &&
   item.listInputType === FlowNodeInputTypeEnum.reference;
+
+/** 调度游标和并行待答卡只用于服务端恢复，展示时保留 4.18 原有字段。 */
+export const toDisplayInteractive = (
+  interactive: WorkflowInteractiveResponseType,
+  depth = 0
+): WorkflowInteractiveResponseType => {
+  const { schedule, pending, ...card } = interactive;
+  const { params } = card;
+  if (
+    params &&
+    typeof params === 'object' &&
+    'childrenResponse' in params &&
+    params.childrenResponse &&
+    typeof params.childrenResponse === 'object'
+  ) {
+    // 子图字段兼容历史宽松结构，沿用 extractDeepestInteractive 的最大深度。
+    card.params = {
+      ...params,
+      childrenResponse:
+        depth < 100 ? toDisplayInteractive(params.childrenResponse, depth + 1) : undefined
+    };
+  }
+  return card;
+};

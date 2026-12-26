@@ -1,4 +1,4 @@
-import type { ChatCompletionCreateParams } from '@fastgpt/global/core/ai/llm/type';
+import type { ChatCompletionCreateParams } from 'openai/resources';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { FileClassificationContext } from '../../../../../common/file/classification';
@@ -49,6 +49,16 @@ export type AgentLoopCompletionPolicy = (context: {
   answerText: string;
 }) => AgentLoopCompletionDecision | Promise<AgentLoopCompletionDecision>;
 
+export type AgentLoopLeafConcurrencyResult<T> =
+  | { status: 'completed'; value: T }
+  | { status: 'aborted' };
+
+/** 请求级叶子并发约束回调契约（单一来源，供 AgentLoop、Provider 与 Workflow 注入共用）。 */
+export type AgentLoopLeafConcurrencyRunner = <T>(params: {
+  task: () => Promise<T>;
+  childTracker?: StopChildSchedulerTracker;
+}) => Promise<AgentLoopLeafConcurrencyResult<T>>;
+
 export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   teamId: string;
   llmParams: AgentLoopLLMParams;
@@ -57,6 +67,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   lang?: localeType;
   systemTools?: AgentLoopSystemTools;
   maxRunAgentTimes?: number;
+  consumeStep?: () => boolean;
   completionPolicy?: AgentLoopCompletionPolicy;
   /** 真正压缩时读取业务恢复入口，结果随 checkpoint 固化。 */
   getCheckpointContext?: () => Promise<string>;
@@ -70,6 +81,8 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  /** 请求级叶子并发约束：LLM 与叶子工具执行前占用名额，进入子调度器时提前归还避免死锁。 */
+  runWithLeafConcurrency?: AgentLoopLeafConcurrencyRunner;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (
     params: AgentLoopToolExecuteParams

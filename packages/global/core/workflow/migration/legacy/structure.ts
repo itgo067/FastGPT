@@ -1,16 +1,26 @@
-import { VariableInputEnum, WorkflowIOValueTypeEnum } from '../../constants';
+import { NodeInputKeyEnum, VariableInputEnum, WorkflowIOValueTypeEnum } from '../../constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '../../node/constant';
+import { PluginInputModule } from '../../template/system/pluginInput';
+import { PluginOutputModule } from '../../template/system/pluginOutput';
+import { WorkflowStart } from '../../template/system/workflowStart';
+import { stripEmptyFormNumericLimits } from '../../template/system/interactive/constants';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
+import { BoolSchema } from '../../../../common/zod';
 
 const inputTypes = new Set<string>(Object.values(FlowNodeInputTypeEnum));
 const outputTypes = new Set(Object.values(FlowNodeOutputTypeEnum));
 const nodeTypes = new Set(Object.values(FlowNodeTypeEnum));
 const legacyNodeTypes = new Set(['userGuide', 'pluginConfig']);
+const templatesByLegacyName = new Map([
+  ['workflow:template.plugin_start', PluginInputModule],
+  ['common:core.module.template.self_output', PluginOutputModule],
+  ['common:core.module.template.work_start', WorkflowStart]
+]);
 const valueTypes = new Set(Object.values(WorkflowIOValueTypeEnum));
 const variableTypes = new Set(Object.values(VariableInputEnum));
 // 这些字段在历史数据中允许为 null；迁移后删除 null，让 canonical schema 只接收有效值或缺省值。
@@ -218,8 +228,13 @@ export const migrateLegacyWorkflowStructureData = ({
         typeof node.moduleId === 'string' && node.moduleId ? node.moduleId : `legacy-${index}`;
     }
     // 节点名称缺失时使用 flowNodeType 或 nodeId，保证 UI 和 schema 获得字符串。
-    if (typeof node.name !== 'string')
+    if (typeof node.name !== 'string') {
       node.name = String(node.flowNodeType ?? node.flowType ?? node.nodeId);
+    } else {
+      // 仅迁移对应节点的旧模板键，保留用户改名和已翻译的标题。
+      const template = templatesByLegacyName.get(node.name);
+      if (template && template.flowNodeType === node.flowNodeType) node.name = template.name;
+    }
     if (
       node.flowNodeType === 'lafModule' ||
       typeof node.flowNodeType !== 'string' ||
@@ -239,15 +254,46 @@ export const migrateLegacyWorkflowStructureData = ({
       });
       if (typeof input.key !== 'string') input.key = `inputs_${inputIndex}`;
       if (typeof input.label !== 'string') input.label = input.key;
+
+      // 4.18 并行节点的两个计数器只支持手填整数。运行时会转为数字，文档校验则检查存储值本身。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.parallelRun &&
+        (input.key === NodeInputKeyEnum.parallelRunMaxConcurrency ||
+          input.key === NodeInputKeyEnum.parallelRunMaxRetryTimes) &&
+        input.valueType === WorkflowIOValueTypeEnum.number &&
+        Array.isArray(input.renderTypeList) &&
+        input.renderTypeList.length === 1 &&
+        input.renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
+        // 通用迁移会把冲突选择回退为 numberInput 并移除旧下标。再次读取时它不能证明原值是手填。
+        ((input.selectedType === undefined && input.selectedTypeIndex === undefined) ||
+          (input.selectedTypeIndex === 0 &&
+            (input.selectedType === undefined ||
+              input.selectedType === FlowNodeInputTypeEnum.numberInput))) &&
+        typeof input.value === 'string'
+      ) {
+        const count = Number(input.value);
+        const isConcurrency = input.key === NodeInputKeyEnum.parallelRunMaxConcurrency;
+        if (
+          Number.isSafeInteger(count) &&
+          String(count) === input.value &&
+          (isConcurrency ? count >= 1 : count >= 0 && count <= 5) &&
+          (input.min === undefined || (typeof input.min === 'number' && count >= input.min)) &&
+          (input.max === undefined || (typeof input.max === 'number' && count <= input.max))
+        ) {
+          input.value = count;
+        }
+      }
+
+      // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
+      input.valueType = normalizeValueType(input.valueType);
+
       // 将字符串形式的枚举表达式还原为枚举值，并过滤当前版本无法识别的输入类型。
-      const renderTypeList = Array.isArray(input.renderTypeList)
-        ? input.renderTypeList
-            .map(normalizeInputType)
-            .filter(
-              (type): type is FlowNodeInputTypeEnum =>
-                typeof type === 'string' && inputTypes.has(type)
-            )
+      const inputTypesBeforeFilter = Array.isArray(input.renderTypeList)
+        ? input.renderTypeList.map(normalizeInputType)
         : [];
+      const renderTypeList = inputTypesBeforeFilter.filter(
+        (type): type is FlowNodeInputTypeEnum => typeof type === 'string' && inputTypes.has(type)
+      );
       // 与历史 dataClean 保持一致：旧输入缺少有效渲染方式时回退为 reference，避免 canonical 数据进入不可渲染状态。
       input.renderTypeList =
         renderTypeList.length > 0 ? renderTypeList : [FlowNodeInputTypeEnum.reference];
@@ -255,11 +301,36 @@ export const migrateLegacyWorkflowStructureData = ({
       const selectedType = normalizeInputType(input.selectedType);
       if (typeof selectedType === 'string' && inputTypes.has(selectedType)) {
         input.selectedType = selectedType;
+      } else if (
+        node.flowNodeType === FlowNodeTypeEnum.appModule &&
+        input.key === NodeInputKeyEnum.history &&
+        input.valueType === WorkflowIOValueTypeEnum.chatHistory &&
+        isRecord(value) &&
+        (value.selectedType !== undefined ||
+          inputTypesBeforeFilter[0] !== FlowNodeInputTypeEnum.numberInput) &&
+        input.selectedTypeIndex === undefined &&
+        renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
+        // 旧工具标记可能是字符串或数字，按后续输入 Schema 的语义保留 Agent 默认模式。
+        BoolSchema.safeParse(input.isToolParam).data !== true &&
+        BoolSchema.safeParse(input.defaultToAgentGenerated).data !== true
+      ) {
+        // 清理 null 或未知控件后仍沿用数字回退，避免误判为未保存模式的子应用历史。
+        input.selectedType = FlowNodeInputTypeEnum.numberInput;
       } else {
         delete input.selectedType;
       }
-      // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
-      input.valueType = normalizeValueType(input.valueType);
+
+      // 旧表单清空限制后可能留下空串。移除空字段，避免 undefined 写入 MongoDB 后变成 null。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.formInput &&
+        input.key === NodeInputKeyEnum.userInputForms &&
+        Array.isArray(input.value)
+      ) {
+        input.value = input.value.map((field: unknown) =>
+          isRecord(field) ? stripEmptyFormNumericLimits(field) : field
+        );
+      }
+
       const inputList = normalizeInputList(input.inputList);
       // null inputList 表示历史字段缺省；保留合法数组或其他原始值交给后续 schema 判断。
       if (inputList === undefined) delete input.inputList;
