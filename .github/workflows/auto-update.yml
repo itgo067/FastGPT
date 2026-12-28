@@ -196,3 +196,14 @@ jobs:
                 await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number, state: 'closed' });
               }
             }
+
+  build:
+    needs: update
+    if: needs.update.outputs.bumped == 'true'
+    permissions:
+      contents: read
+      packages: write
+      issues: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      tag: v${{ needs.update.outputs.version }}
