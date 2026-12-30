@@ -41,11 +41,9 @@ jobs:
           export HTTP_PROXY="${{ vars.AB_HTTP_PROXY }}"
           export HTTPS_PROXY="${{ vars.AB_HTTPS_PROXY }}"
           export NO_PROXY="${{ vars.AB_NO_PROXY }}"
-          if ! which go; then
-            echo "Acquire::http::Proxy \"${{ vars.AB_HTTP_PROXY }}\";" | tee /etc/apt/apt.conf.d/99proxy
-            echo "Acquire::https::Proxy \"${{ vars.AB_HTTP_PROXY }}\";" | tee -a /etc/apt/apt.conf.d/99proxy
-            apt-get update -qq && apt-get install -y -qq golang-go libseccomp-dev
-          fi
+          echo "Acquire::http::Proxy \"${{ vars.AB_HTTP_PROXY }}\";" | tee /etc/apt/apt.conf.d/99proxy
+          echo "Acquire::https::Proxy \"${{ vars.AB_HTTP_PROXY }}\";" | tee -a /etc/apt/apt.conf.d/99proxy
+          apt-get update -qq && apt-get install -y -qq gcc libc6-dev libseccomp-dev
           cd projects/code-sandbox && pnpm run build:native:python
 
       - name: Run Unit Tests

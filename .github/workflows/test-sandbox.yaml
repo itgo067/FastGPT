@@ -36,5 +36,11 @@ jobs:
       - name: Install Python Dependencies
         run: pip install -r projects/code-sandbox/requirements.txt
 
+      - name: Install native build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc libc6-dev libseccomp-dev
+
+      - name: Build native Python sandbox library
+        run: cd projects/code-sandbox && pnpm run build:native:python
+
       - name: Run Unit Tests
         run: pnpm --filter=code-sandbox test

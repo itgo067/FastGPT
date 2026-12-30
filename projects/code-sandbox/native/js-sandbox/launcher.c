@@ -7,6 +7,11 @@
 
 /**
  * 在 exec Node 前禁止 io_uring，使所有 libuv loop 从初始化起使用 epoll。
+ * 同时把 clone3 覆盖为 ENOSYS：旧版容器 runtime 的 seccomp 对未知的 clone3
+ * 返回 EPERM，而 glibc >= 2.34 的 pthread_create/posix_spawn 只在 ENOSYS 时
+ * 回退到 clone；不覆盖会让 Node 主进程/worker 及继承本 filter 的 Python 子进程
+ * 在启动或创建线程时直接失败。更晚安装的同优先级 seccomp 规则会覆盖外层 EPERM。
+ *
  * 此处不能提前安装完整白名单：Node 仍需加载模块和创建运行时线程；worker
  * 预加载结束后由原版 addon 完成 chroot、降权与 TSYNC default-deny 隔离。
  */
@@ -25,10 +30,11 @@ int main(int argc, char **argv) {
     fprintf(stderr, "JS launcher: seccomp_init failed\n");
     return 1;
   }
-  const char *const names[] = {"io_uring_setup", "io_uring_enter", "io_uring_register"};
+  const char *const names[] = {"io_uring_setup", "io_uring_enter", "io_uring_register",
+                              "clone3"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     int nr = seccomp_syscall_resolve_name(names[i]);
-    // 未识别的 syscall 不能静默忽略，否则可能在新内核上留下可用的 ring。
+    // 未识别的 syscall 不能静默忽略，否则可能留下未阻断的危险系统调用。
     if (nr == __NR_SCMP_ERROR ||
         seccomp_rule_add(filter, SCMP_ACT_ERRNO(ENOSYS), nr, 0) < 0) {
       fprintf(stderr, "JS launcher: cannot block %s\n", names[i]);

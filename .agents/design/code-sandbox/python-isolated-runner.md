@@ -86,7 +86,7 @@ POST /sandbox/python
 
 ### `native/python-sandbox`
 
-Go shared library `fastgpt_python_sandbox.so` 负责 Linux native 隔离：
+C shared library `fastgpt_python_sandbox.so` 负责 Linux native 隔离（不创建后台线程，避免 Go cgo runtime 在 clone3 被 seccomp 拒绝时 pthread_create 失败退出）：
 
 - `chroot` 到固定 Python sandbox root；
 - `chdir("/")`；
@@ -209,7 +209,7 @@ Docker 镜像使用 Debian bookworm/glibc。Alpine/musl 下 Go c-shared `.so`
 
 构建流程：
 
-- `SANDBOX_BUILD_NATIVE_PYTHON=true pnpm build` 构建 Go shared library；
+- `SANDBOX_BUILD_NATIVE_PYTHON=true pnpm build` 构建 C shared library；
 - `build.sh` 复制 `python-bootstrap.py` 和 `fastgpt_python_sandbox.so` 到 `dist`；
 - Docker runner 阶段安装 Python、numpy、pandas、matplotlib 和 native 依赖；
 - Docker 构建阶段准备 `/tmp/fastgpt-python-sandbox` chroot root；

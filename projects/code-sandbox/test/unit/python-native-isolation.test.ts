@@ -18,7 +18,7 @@ const shouldRunNativeIsolation =
   shouldEnablePythonNativeIsolation() && existsSync(nativeLibraryPath);
 
 /**
- * 直接验证 Go native 隔离库，而不是通过 PythonIsolatedRunner。
+ * 直接验证 native 隔离库，而不是通过 PythonIsolatedRunner。
  *
  * Runner 的语言层会先拦截 os/subprocess/socket，这里用专用脚本在调用
  * FastGPTInitPythonSandbox 后直接尝试危险能力，确保 seccomp/chroot/setuid
@@ -124,6 +124,63 @@ print(json.dumps({
       socket_bound: true
     });
     expect(payload.write_error).toBeTypeOf('number');
+  });
+
+  it('native 隔离库不创建额外线程，且 seccomp 下线程创建安全失败而非崩溃', () => {
+    const sandboxRoot = mkdtempSync(join(tmpdir(), 'fastgpt-native-thread-'));
+    const probeScript = join(tmpdir(), `fastgpt-native-thread-probe-${Date.now()}.py`);
+
+    writeFileSync(
+      probeScript,
+      `
+import ctypes
+import json
+import os
+import sys
+import _thread
+
+thread_dir_fd = os.open('/proc/self/task', os.O_RDONLY | os.O_DIRECTORY)
+def list_threads():
+    return sorted(os.listdir(thread_dir_fd))
+
+before = list_threads()
+lib = ctypes.CDLL(${JSON.stringify(nativeLibraryPath)})
+lib.FastGPTInitPythonSandbox.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+lib.FastGPTInitPythonSandbox.restype = ctypes.c_int
+ret = lib.FastGPTInitPythonSandbox(${PYTHON_SANDBOX_UID}, ${PYTHON_SANDBOX_GID}, 0, 1)
+after = list_threads()
+thread_error = None
+try:
+    _thread.start_new_thread(lambda: None, ())
+except RuntimeError as exc:
+    thread_error = str(exc)
+
+print(json.dumps({
+    "init": ret,
+    "threads_before": len(before),
+    "threads_after": len(after),
+    "thread_error": thread_error,
+}), flush=True)
+`,
+      'utf8'
+    );
+
+    const result = spawnSync('python3', ['-u', probeScript], {
+      cwd: sandboxRoot,
+      encoding: 'utf8',
+      timeout: 5000
+    });
+    rmSync(probeScript, { force: true });
+    rmSync(sandboxRoot, { recursive: true, force: true });
+
+    expect(result.status, result.stderr).toBe(0);
+    const payload = JSON.parse(result.stdout.trim());
+    expect(payload).toEqual({
+      init: 0,
+      threads_before: 1,
+      threads_after: 1,
+      thread_error: "can't start new thread"
+    });
   });
 
   it('生产 chroot 目录权限阻止 sandbox 用户枚举 /tmp，同时保留自身任务目录读写', () => {

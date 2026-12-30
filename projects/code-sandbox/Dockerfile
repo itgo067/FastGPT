@@ -1,13 +1,8 @@
 # --------- Build Stage -----------
-FROM golang:1.24-trixie AS go-runtime
-
 FROM node:24.22.1-trixie-slim AS builder
 WORKDIR /app
 
 ARG proxy
-
-COPY --from=go-runtime /usr/local/go /usr/local/go
-ENV PATH="/usr/local/go/bin:${PATH}"
 
 # 安装 pnpm
 RUN npm install -g pnpm@10.33.2
@@ -150,4 +145,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 
 EXPOSE 3000
 
-CMD ["node", "/app/code-sandbox/index.js"]
+# 先经 launcher 安装 seccomp 兼容层：旧容器 runtime 对 clone3 返回 EPERM 时，
+# glibc >= 2.34 的 pthread_create/posix_spawn 不会回退 clone；launcher 以更晚安装的
+# ENOSYS 规则覆盖 EPERM，让 Node 主进程、Python 子进程和 JS worker 正常启动。
+CMD ["/app/code-sandbox/fastgpt_js_launcher", "node", "/app/code-sandbox/index.js"]
